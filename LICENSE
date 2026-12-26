@@ -1,6 +1,6 @@
 MIT License
 
-Copyright (c) 2026 mireader-lunar-standby contributors
+Copyright (c) 2026 hk-nelson
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal
@@ -19,10 +19,3 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
-
----
-
-本项目不包含任何私钥。运行所需的 AOSP platform / device 测试密钥为
-Android 开源项目公开内容，需使用者自行从 AOSP 源码获取（见 docs/SIGNING.md）。
-
-使用者需自行承担因修改设备系统分区而产生的风险。

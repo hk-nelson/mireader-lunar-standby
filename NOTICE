@@ -1,0 +1,11 @@
+小米多看 Pro 息屏农历日历
+Copyright (c) 2026 hk-nelson
+
+本项目采用 MIT 许可证，详见 LICENSE 文件。
+
+补充说明：
+- 本项目不包含任何私钥。运行所需的 AOSP platform / device 测试密钥属于
+  Android 开源项目公开内容，需使用者自行从 AOSP 源码获取（见 docs/SIGNING.md）。
+- 使用者需自行承担因修改设备系统分区（/system/framework/framework-res.apk）
+  而产生的风险，包括失去 OTA 升级能力。
+- AOSP 测试密钥是公开密钥，请勿用于量产设备。
