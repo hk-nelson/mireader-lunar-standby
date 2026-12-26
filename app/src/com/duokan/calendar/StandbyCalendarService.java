@@ -1,0 +1,448 @@
+package com.duokan.calendar;
+
+import android.app.Notification;
+import android.app.NotificationChannel;
+import android.app.NotificationManager;
+import android.app.Service;
+import android.content.BroadcastReceiver;
+import android.content.Context;
+import android.content.Intent;
+import android.content.IntentFilter;
+import android.graphics.Bitmap;
+import android.graphics.PixelFormat;
+import android.os.Handler;
+import android.os.IBinder;
+import android.os.Looper;
+import android.os.PowerManager;
+import android.os.SystemClock;
+import android.util.Log;
+import android.view.View;
+import android.view.WindowManager;
+import android.widget.FrameLayout;
+import android.widget.ImageView;
+
+import java.lang.reflect.Field;
+
+/**
+ * 息屏日历常驻服务 —— 「免重启自动更新」正式实现。
+ *
+ * 一、原理
+ * =========
+ * 小米多看（Android 8.1 / API 27）的息屏画面是系统创建的悬浮窗：
+ *   PowerManagerService.showSuspendLogo()
+ *     → showCustomWallPaper() 返回 0（厂商自己留的洞）
+ *     → setCalendarView(index, mode)
+ *     → new LunarCalendarView(ctx, blackText, resId, charging)
+ *     → WindowManager.LayoutParams(type = 2006, title = "SuspendLogo")
+ *
+ * WindowManagerService 对 title=="SuspendLogo" && type==2006 的窗口有特殊处理，
+ * 会 assignWindowLayers 到固定的息屏层级。
+ *
+ * 实测层级（Android 8.1 真机）：
+ *   系统 SuspendLogo   type=2006  baseLayer=221000
+ *   本服务 SuspendLogo type=2010  baseLayer=261000   ← 更高
+ *
+ * 所以本服务建一个 type=2010 + title="SuspendLogo" 的整屏悬浮层，
+ * 内容提前备好，熄屏合成时自然盖在系统息屏图之上。
+ *
+ * 二、时序
+ * =========
+ *   1) 常驻 SCREEN_BRIGHT_WAKE_LOCK → 按电源键时系统无法立即熄屏
+ *   2) PowerManager.isInteractive() 变 false（实测按键后 +33ms）
+ *      比系统 showSuspendLogo（+377ms）早约 340ms
+ *   3) 生成当天图 → 悬浮层切为可见 → 释放 WakeLock
+ *   4) 系统随后创建自己的 SuspendLogo 并合成
+ *      e-ink flush 时我们的层 z=261000 在系统 z=221000 之上
+ *
+ * 三、遮挡控制
+ * =========
+ *   平时悬浮层 GONE —— 不参与合成（mHasSurface=false），零开销零遮挡
+ *   熄屏前切 VISIBLE
+ *   唤醒（ACTION_SCREEN_ON）立刻切回 GONE
+ *
+ * 四、需求对照
+ * =========
+ *   A1 完全不重启        ✅ 无 reboot、无 recovery、不改 /system
+ *   B2 先更新再熄屏      ✅ WakeLock 阻塞 + 高 layer 提前合成
+ *   C  按自然日比较      ✅ StateStore.last_update_day
+ *   D  允许短暂停顿      ✅ 实测约 200ms
+ */
+public class StandbyCalendarService extends Service {
+
+    private static final String TAG = "StandbyCalendar";
+    private static final String WAKE_LOCK_TAG = "calendar:standby-holdoff";
+
+    /** 轮询间隔（ms）。isInteractive 是轻量 binder 调用，30ms 足够且不耗电。 */
+    private static final long POLL_INTERVAL = 30;
+
+    /**
+     * WakeLock 最长持有时间（ms）。
+     *
+     * WakeLock 会阻止屏幕自动熄灭。如果一直持有，用户不按电源键时
+     * 屏幕就再也不会自动暗了 —— 这是不可接受的副作用。
+     *
+     * 处理：超时后自动释放 WakeLock，系统恢复正常自动熄屏。
+     * 若用户在此期间按了电源键，走完整更新流程（提前释放，不受影响）。
+     */
+    private static final long HOLD_MAX_MS = 30000;
+
+    private final Handler h = new Handler(Looper.getMainLooper());
+
+    private PowerManager pm;
+    private WindowManager wm;
+    private PowerManager.WakeLock holdLock;
+
+    private FrameLayout overlay;
+    private ImageView image;
+
+    /** 悬浮层当前是否可见 */
+    private boolean overlayVisible = false;
+    /** 本轮熄屏流程是否已经处理过 */
+    private boolean preparing = false;
+    /** 屏幕当前是否熄灭 */
+    private boolean screenOff = false;
+    /** 服务启动时的屏幕状态基线，避免启动瞬间误判为「用户按了电源键」 */
+    private boolean baselineInteractive = true;
+    /** 是否已经历过一次完整的「熄屏→唤醒」循环 */
+    private boolean sawSleep = false;
+    /** 今日内容是否已预生成完毕 */
+    private boolean primed = false;
+
+    private long t0;
+    /** WakeLock 持有起始时间 */
+    private long holdSince = 0;
+
+    /**
+     * 前台服务通知 ID。
+     *
+     * ★ 为什么必须 startForeground（2026-12-27 实测）：
+     *   本服务在「开机时由 BootReceiver 拉起」的场景下，
+     *   AMS 会把 com.duokan.calendar 进程判为 cached=true / empty=true
+     *   （广播执行完进程空闲可回收），此时 AMS 拒绝为它创建 Service，
+     *   表现为 `am startservice` 报 "Error: Not found; no service started"，
+     *   且 Service.onCreate 从不执行。
+     *   实测：先把进程拉到前台（am start Activity）后，立刻启动 Service 就正常。
+     *   → 说明组件没坏，是进程太冷被 AMS 跳过。
+     *
+     *   解法：onCreate 里立刻 startForeground，把进程优先级提上去，
+     *        既能避免被回收，也能让 Service 稳定常驻。
+     */
+    private static final int NOTIFICATION_ID = 0x0CA1;
+    /** Android 8.0+ 前台服务通知渠道 ID */
+    private static final String CHANNEL_ID = "calendar_standby";
+
+    private void goForeground() {
+        try {
+            NotificationManager nm =
+                    (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
+            if (nm == null) return;
+
+            // ★ Android 8.0+ 前台服务通知必须挂在 NotificationChannel 上，
+            //   否则 startForeground 直接抛
+            //   "Bad notification for startForeground: invalid channel for service
+            //    notification: Notification(channel=null ...)"
+            //   → 服务崩溃 → 进程被杀 → 后续广播报 "process is bad"。
+            NotificationChannel channel = null;
+            if (android.os.Build.VERSION.SDK_INT >= 26) {
+                channel = new NotificationChannel(
+                        CHANNEL_ID, "息屏日历常驻", NotificationManager.IMPORTANCE_MIN);
+                channel.setDescription("息屏日历常驻服务运行状态");
+                channel.setShowBadge(false);
+                nm.createNotificationChannel(channel);
+            }
+
+            Notification.Builder b;
+            if (channel != null) {
+                b = new Notification.Builder(this, CHANNEL_ID);
+            } else {
+                b = new Notification.Builder(this);
+            }
+            b.setContentTitle("息屏日历");
+            b.setContentText("常驻服务运行中");
+            b.setSmallIcon(android.R.drawable.ic_menu_my_calendar);
+            b.setOngoing(true);
+            if (channel != null) {
+                b.setPriority(Notification.PRIORITY_MIN);
+            }
+            Notification n = b.build();
+            nm.notify(NOTIFICATION_ID, n);
+            startForeground(NOTIFICATION_ID, n);
+            log("已切换为前台服务（防止进程被回收）");
+        } catch (Throwable t) {
+            // 前台化失败不影响主功能（悬浮层仍可用），只记录
+            log("前台化失败（不影响悬浮层功能）: " + t);
+        }
+    }
+
+    @Override
+    public void onCreate() {
+        super.onCreate();
+        t0 = SystemClock.uptimeMillis();
+        pm = (PowerManager) getSystemService(Context.POWER_SERVICE);
+        wm = (WindowManager) getSystemService(Context.WINDOW_SERVICE);
+        log("Service 启动");
+
+        // ★ 第一时间前台化，避免进程被 AMS 判为 cached 后拒绝创建 Service
+        goForeground();
+
+        // 记录启动瞬间的屏幕状态作为基线。
+        // 若服务是在熄屏状态下被拉起的，isInteractive() 立即为 false，
+        // 不能把它误判成「用户刚按了电源键」。
+        try {
+            baselineInteractive = pm.isInteractive();
+            screenOff = !baselineInteractive;
+            log("屏幕基线 interactive=" + baselineInteractive);
+        } catch (Throwable t) {
+            log("读取屏幕状态失败: " + t);
+        }
+
+        buildOverlay();
+        acquireHoldLock();
+        registerScreenReceivers();
+        h.postDelayed(poll, POLL_INTERVAL);
+
+        // 预生成今天的图：让熄屏时的切换只花 1ms，不依赖 WakeLock 阻塞时长
+        new Thread(new Runnable() {
+            @Override
+            public void run() {
+                primeContent();
+            }
+        }).start();
+    }
+
+    /**
+     * 预生成今日内容。
+     *
+     * 生成 1404×1872 位图约需 200ms。若等到熄屏时再生成，
+     * 需要 WakeLock 阻塞住系统；预生成则把这一步挪到空闲时刻，
+     * 熄屏时只需切可见性（实测 1ms）。
+     */
+    private void primeContent() {
+        try {
+            if (StateStore.isStandbyContentToday(this)) {
+                log("今日内容已就绪");
+            } else {
+                Bitmap bmp = DarkCalendarBuilder.build(this);
+                image.setImageBitmap(bmp);
+                StateStore.markStandbyContentDay(this);
+                log("今日内容已预生成");
+            }
+            primed = true;
+        } catch (Throwable t) {
+            log("预生成失败: " + t);
+        }
+    }
+
+    @Override
+    public int onStartCommand(Intent intent, int flags, int startId) {
+        return START_STICKY;
+    }
+
+    @Override
+    public IBinder onBind(Intent intent) {
+        return null;
+    }
+
+    private void log(String s) {
+        Log.i(TAG, s + "  [+" + (SystemClock.uptimeMillis() - t0) + "ms]");
+    }
+
+    // ------------------------------------------------------------------
+    // 悬浮层
+    // ------------------------------------------------------------------
+
+    private void buildOverlay() {
+        try {
+            WindowManager.LayoutParams lp = new WindowManager.LayoutParams(
+                    WindowManager.LayoutParams.MATCH_PARENT,
+                    WindowManager.LayoutParams.MATCH_PARENT,
+                    2010,                                 // TYPE_SYSTEM_ERROR → baseLayer 261000
+                    WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+                            | WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+                            | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
+                            | WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS
+                            | WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED,
+                    PixelFormat.RGBX_8888);
+            lp.dimAmount = 0f;
+            lp.systemUiVisibility = 0x706;
+
+            // title 必须是 "SuspendLogo"，WMS 才会走系统息屏那条特殊路径
+            Field tf = lp.getClass().getDeclaredField("mTitle");
+            tf.setAccessible(true);
+            tf.set(lp, "SuspendLogo");
+
+            FrameLayout fr = new FrameLayout(this);
+            image = new ImageView(this);
+            image.setScaleType(android.widget.ImageView.ScaleType.FIT_CENTER);
+            image.setImageBitmap(DarkCalendarBuilder.build(this));
+            fr.addView(image, new FrameLayout.LayoutParams(1404, 1872));
+            fr.setSystemUiVisibility(0x706);
+
+            wm.addView(fr, lp);
+            overlay = fr;
+            setOverlayVisible(false);
+            log("悬浮层已建立（type=2010, title=SuspendLogo, 默认隐藏）");
+        } catch (Throwable t) {
+            log("建层失败: " + t);
+        }
+    }
+
+    private void setOverlayVisible(boolean visible) {
+        if (overlay == null) return;
+        if (overlayVisible == visible) return;
+        try {
+            overlay.setVisibility(visible ? View.VISIBLE : View.GONE);
+            overlayVisible = visible;
+            log("悬浮层可见性 → " + (visible ? "VISIBLE" : "GONE"));
+        } catch (Throwable t) {
+            log("切换可见性失败: " + t);
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // WakeLock
+    // ------------------------------------------------------------------
+
+    private void acquireHoldLock() {
+        try {
+            if (holdLock == null) {
+                holdLock = pm.newWakeLock(
+                        PowerManager.SCREEN_BRIGHT_WAKE_LOCK | PowerManager.ON_AFTER_RELEASE,
+                        WAKE_LOCK_TAG);
+                holdLock.setReferenceCounted(false);
+            }
+            if (!holdLock.isHeld()) {
+                holdLock.acquire();
+                holdSince = SystemClock.uptimeMillis();
+                log("WakeLock 已持有（阻塞熄屏），最长 " + HOLD_MAX_MS + "ms");
+            }
+        } catch (Throwable t) {
+            log("WakeLock 失败: " + t);
+        }
+    }
+
+    private void releaseHoldLock() {
+        try {
+            if (holdLock != null && holdLock.isHeld()) {
+                holdLock.release();
+                log("WakeLock 已释放，系统可以熄屏");
+            }
+        } catch (Throwable ignored) { }
+    }
+
+    // ------------------------------------------------------------------
+    // 广播
+    // ------------------------------------------------------------------
+
+    private void registerScreenReceivers() {
+        BroadcastReceiver r = new BroadcastReceiver() {
+            @Override
+            public void onReceive(Context c, Intent i) {
+                String a = i.getAction();
+                if (Intent.ACTION_SCREEN_ON.equals(a)) {
+                    log("收到 SCREEN_ON → 隐藏悬浮层");
+                    screenOff = false;
+                    preparing = false;
+                    baselineInteractive = true;
+                    setOverlayVisible(false);
+                    acquireHoldLock();
+                } else if (Intent.ACTION_SCREEN_OFF.equals(a)) {
+                    log("收到 SCREEN_OFF");
+                    screenOff = true;
+                }
+            }
+        };
+        registerReceiver(r, new IntentFilter(Intent.ACTION_SCREEN_ON));
+        registerReceiver(r, new IntentFilter(Intent.ACTION_SCREEN_OFF));
+        log("SCREEN_ON / SCREEN_OFF 监听已注册");
+    }
+
+    // ------------------------------------------------------------------
+    // 熄屏检测
+    //
+    // 实测（Android 8.1 真机）：
+    //   按下电源键 → isInteractive() 变 false  （+33ms）
+    //              → showSuspendLogo()          （+377ms）
+    // 也就是说 isInteractive 给我们的窗口比系统早约 340ms，
+    // 足够生成整屏图。
+    //
+    // 为什么不用 SCREEN_OFF 广播：它比 e-ink 最终 flush 还晚约 0.95s，面板已休眠。
+    // ------------------------------------------------------------------
+
+    private final Runnable poll = new Runnable() {
+        @Override
+        public void run() {
+            try {
+                // WakeLock 超时保护：不按电源键时也要让屏幕能自动熄灭
+                if (holdLock != null && holdLock.isHeld()
+                        && SystemClock.uptimeMillis() - holdSince > HOLD_MAX_MS) {
+                    releaseHoldLock();
+                    log("WakeLock 超时，自动释放（屏幕恢复正常自动熄灭）");
+                }
+
+                boolean interactive = pm.isInteractive();
+                if (interactive) {
+                    // 屏幕亮着：重置状态
+                    if (!baselineInteractive) {
+                        baselineInteractive = true;
+                        log("屏幕已亮");
+                    }
+                    preparing = false;
+
+                    // 跨自然日检查：亮屏期间日期翻篇了就重新预生成
+                    if (primed && !StateStore.isStandbyContentToday(
+                            StandbyCalendarService.this)) {
+                        log("跨自然日 → 重新预生成");
+                        primed = false;
+                        new Thread(new Runnable() {
+                            @Override
+                            public void run() {
+                                primeContent();
+                            }
+                        }).start();
+                    }
+                } else {
+                    // 屏幕灭了：只有在「从亮变灭」的那一刻才是用户按了电源键
+                    if (baselineInteractive) {
+                        baselineInteractive = false;
+                        log("检测到熄屏意图（isInteractive=true→false）");
+                        preparing = true;
+                        onPrepareSleep();
+                    }
+                }
+            } catch (Throwable ignored) { }
+            h.postDelayed(this, POLL_INTERVAL);
+        }
+    };
+
+    /** 熄屏前的全部工作 */
+    private void onPrepareSleep() {
+        long t1 = SystemClock.uptimeMillis();
+
+        // 1) 自然日比对 —— 跨自然日才重新生成
+        if (StateStore.isStandbyContentToday(this)) {
+            log("今日已生成，直接复用缓存");
+        } else {
+            log("跨自然日，需要重新生成");
+            primeContent();
+            log("内容已生成 " + (SystemClock.uptimeMillis() - t1) + "ms");
+        }
+
+        // 2) 显示悬浮层
+        long t2 = SystemClock.uptimeMillis();
+        setOverlayVisible(true);
+        log("悬浮层已显示 " + (SystemClock.uptimeMillis() - t2) + "ms");
+
+        // 3) 释放 WakeLock，让系统真正熄屏
+        releaseHoldLock();
+    }
+
+    @Override
+    public void onDestroy() {
+        try {
+            releaseHoldLock();
+            if (overlay != null) wm.removeViewImmediate(overlay);
+        } catch (Throwable ignored) { }
+        super.onDestroy();
+    }
+}

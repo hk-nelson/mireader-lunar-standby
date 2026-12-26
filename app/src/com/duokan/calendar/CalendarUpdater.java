@@ -26,6 +26,11 @@ public class CalendarUpdater {
     private static final String TAG = "CalUpdater";
     private static final String ACTION_UPDATE = "com.duokan.calendar.action.UPDATE";
 
+    /** 每日更新时刻（时）。默认值，最终以 StateStore 里存的值为准。 */
+    public static final int UPDATE_HOUR = 5;
+    /** 每日更新时刻（分）。默认值，最终以 StateStore 里存的值为准。 */
+    public static final int UPDATE_MINUTE = 10;
+
     /** 保证同一时刻只有一个更新流程在跑 */
     private static final Object LOCK = new Object();
 
@@ -82,25 +87,69 @@ public class CalendarUpdater {
     // 调度
     // -----------------------------------------------------------------
 
-    /** 安排每天 05:10 更新（避开整点，减少与其它定时任务冲突） */
+    /**
+     * 安排每天 UPDATE_HOUR:UPDATE_MINUTE 更新。
+     *
+     * ★ 关键坑（2026-12-27 实测踩到）：
+     *   原来用的是 setInexactRepeating()，Android 8.1 会给它强制加一个
+     *   最长 18 小时的延迟窗口。dumpsys alarm 实测：
+     *       when=2026-12-27 05:10:00
+     *       window=+18h0m0s0ms        ← 系统强加
+     *   结果名义上的 05:10 根本不会按时响（最早 23:10 之后）。
+     *   换成 setExactAndAllowWhileIdle() —— 精确唤醒、不受 doze 推迟。
+     *
+     * 注意：setExactAndAllowWhileIdle 是单次闹钟，不能传 interval，
+     * 所以每次触发后要重新排下一天的（见 rearmNextDay()）。
+     */
     public static void scheduleDaily(Context ctx) {
+        scheduleDaily(ctx, StateStore.updateHour(ctx), StateStore.updateMinute(ctx));
+    }
+
+    /** 排下一次闹钟；hour/minute 指定的时刻若已过则顺延到明天。 */
+    public static void scheduleDaily(Context ctx, int hour, int minute) {
         AlarmManager am = (AlarmManager) ctx.getSystemService(Context.ALARM_SERVICE);
         if (am == null) {
             Log.e(TAG, "no AlarmManager");
             return;
         }
         Calendar cal = Calendar.getInstance();
-        cal.set(Calendar.HOUR_OF_DAY, 5);
-        cal.set(Calendar.MINUTE, 10);
+        cal.set(Calendar.HOUR_OF_DAY, hour);
+        cal.set(Calendar.MINUTE, minute);
         cal.set(Calendar.SECOND, 0);
         cal.set(Calendar.MILLISECOND, 0);
         if (cal.getTimeInMillis() <= System.currentTimeMillis()) {
             cal.add(Calendar.DAY_OF_YEAR, 1);
         }
         PendingIntent pi = pendingIntent(ctx);
-        am.setInexactRepeating(AlarmManager.RTC_WAKEUP,
-                cal.getTimeInMillis(), AlarmManager.INTERVAL_DAY, pi);
-        Log.i(TAG, "daily alarm scheduled at " + cal.getTime());
+        try {
+            am.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP,
+                    cal.getTimeInMillis(), pi);
+            Log.i(TAG, "daily alarm scheduled at " + cal.getTime()
+                    + " (exact, setExactAndAllowWhileIdle)");
+        } catch (Throwable t) {
+            // 极少数 ROM 上 setExactAndAllowWhileIdle 会抛
+            // SecurityException（缺 SCHEDULE_EXACT_ALARM），退回 inexact
+            // 至少还能跑，只是不保证准点。
+            Log.e(TAG, "setExactAndAllowWhileIdle failed, fallback to inexact", t);
+            am.setInexactRepeating(AlarmManager.RTC_WAKEUP,
+                    cal.getTimeInMillis(), AlarmManager.INTERVAL_DAY, pi);
+        }
+    }
+
+    /**
+     * 重新排下一天的闹钟。
+     *
+     * 必须在每次触发后调用 —— 因为 setExactAndAllowWhileIdle 不重复。
+     * 这个方法在两处调用：
+     *   1. UpdateReceiver 触发后（更新流程跑完，即使后面要重启也要先排好）
+     *   2. BootReceiver 开机时（设备重启后 AlarmManager 的闹钟会全部清空）
+     */
+    public static void rearmNextDay(Context ctx) {
+        try {
+            scheduleDaily(ctx);
+        } catch (Throwable t) {
+            Log.e(TAG, "rearm failed", t);
+        }
     }
 
     /** 立即触发一次（用于测试 / 开机补偿） */

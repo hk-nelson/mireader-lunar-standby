@@ -27,6 +27,12 @@ public class UpdateReceiver extends BroadcastReceiver {
         new Thread(new Runnable() {
             @Override
             public void run() {
+                // ★ 必须在 reboot 之前排下一天的闹钟。
+                //   原因：setExactAndAllowWhileIdle 是单次闹钟（不重复），
+                //   而且设备重启后 AlarmManager 里的闹钟会全部清空，
+                //   必须在重启前排好才能保证明天同一时刻还会触发。
+                CalendarUpdater.rearmNextDay(appCtx);
+
                 boolean ok = CalendarUpdater.run(appCtx, force);
                 Log.i(TAG, "update result ok=" + ok);
             }

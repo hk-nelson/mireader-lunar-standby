@@ -126,11 +126,24 @@ adb shell dumpsys alarm | grep -A3 duokan
 预期：
 
 ```text
-RTC_WAKEUP #1: Alarm{... com.duokan.calendar}
-  tag=*walarm*:com.duokan.calendar.action.UPDATE
-  when=2026-12-27 05:10:00
-  repeatInterval=86400000
+tag=*walarm*:com.duokan.calendar.action.UPDATE
+  when=2026-12-27 05:33:00
+  window=0                    ← 必须是 0
+  repeatInterval=0            ← 0 是对的：精确闹钟是单次的，靠 UpdateReceiver 重排
 ```
+
+**`window` 必须是 0。** 如果看到 `window=+18h0m0s0ms`，
+说明用的是 `setInexactRepeating`，闹钟**不会准时触发**。
+详见 [PITFALLS.md 第 19 节](PITFALLS.md#19-setinexactrepeating-在-android-81-上会被加-18-小时窗口)。
+
+改每日更新时刻：
+
+```bash
+adb shell am broadcast -a com.duokan.calendar.action.SET_TIME \
+  --ei hour 6 --ei minute 10 -n com.duokan.calendar/.SetTimeReceiver
+```
+
+或直接在设备上打开「日历息屏」App，点底部的时刻按钮。
 
 ---
 
@@ -143,7 +156,8 @@ adb shell am start -n com.duokan.calendar/.StatusActivity
 ```
 
 显示：今天日期、上次更新日、失败计数、每日更新时间，
-外加一个「立即更新（会重启设备）」按钮。
+外加「立即生成一次息屏图（不重启）」「立即执行重启更新（会重启设备）」
+两个按钮，以及**「每日自动更新时刻」**的选择器（点击即改，改完当场生效）。
 
 ---
 
@@ -174,6 +188,41 @@ adb logcat -d | grep UpdateReceiver
 没有日志 → 广播没送到。可能原因：
 - `UpdateReceiver` 的 `android:exported` 被改成 false 了
 - APK 没重新安装
+- **刚 `adb install` 过**：包处于 stopped 状态，AMS 拒绝投递广播。
+  先 `adb shell am start -n com.duokan.calendar/.StatusActivity` 解开。
+
+### 闹钟到点不触发
+
+```bash
+adb shell dumpsys alarm | grep -A4 duokan.calendar.action.UPDATE
+```
+
+| 现象 | 原因 | 修法 |
+|---|---|---|
+| `window=+18h0m0s0ms` | 用了 `setInexactRepeating` | 换 `setExactAndAllowWhileIdle` |
+| `window=0` 但没触发 | 到点时没清「今天已更新」标记 | 走 skip 分支了，属正常 |
+| 没有 alarm 记录 | 设备重启后闹钟被清空 | `BootReceiver` 需 `directBootAware="true"` |
+
+### 进程被杀 / `process is bad`
+
+```text
+Unable to launch app ... process is bad
+```
+
+→ 前台服务通知缺 `NotificationChannel`，`startForeground()` 抛异常导致进程崩溃。
+详见 [PITFALLS.md 第 21 节](PITFALLS.md#21-android-80-前台服务通知必须挂-notificationchannel)。
+
+### `am startservice` 报 "Not found"
+
+**这通常是假象**，不代表组件不存在。进程处于 cached/empty 状态时
+AMS 会跳过 Service 创建，而 `am` 把「被拒绝」和「找不到」混成同一个错误。
+
+```bash
+adb shell am start -n com.duokan.calendar/.StatusActivity   # 先提到前台
+adb shell am startservice -n com.duokan.calendar/.StandbyCalendarService
+```
+
+修法见 [PITFALLS.md 第 20 节](PITFALLS.md#20-service-被-ams-静默跳过am-startservice-报-not-found-是假象)。
 
 ### 生成 PNG 失败
 
@@ -248,7 +297,7 @@ bash ~/.hermes/scripts/mireader_restore_stock.sh
 ## 日常注意事项
 
 ```text
-- 每天 05:10 ~ 05:32 设备在重启，别在这时按电源键
+- 每天定时时刻附近设备在重启（约 90 秒），别在这时按电源键
 - 息屏时 screencap 只能拿到全黑图，判断效果要拉资源文件
 - 关掉开发者模式不影响自动更新（App 走的是系统权限 + AlarmManager）
 ```

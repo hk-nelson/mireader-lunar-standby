@@ -1,6 +1,7 @@
 package com.duokan.calendar;
 
 import android.app.Activity;
+import android.content.Context;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
@@ -19,11 +20,12 @@ import java.util.concurrent.Executors;
  *
  * 显示：
  *  - 今天日期与农历
- *  - 上次更新日期
- *  - 每日更新时间
- *  - 「立即更新」按钮（手动触发一次完整更新）
+ *  - 上次生成日期（自然日比对）
+ *  - 常驻服务状态
+ *  - 「立即生成一次」按钮（手动预生成，不重启设备）
  */
 public class StatusActivity extends Activity {
+
     private static final String TAG = "StatusAct";
 
     private TextView info;
@@ -49,22 +51,34 @@ public class StatusActivity extends Activity {
         root.addView(info);
 
         Button btn = new Button(this);
-        btn.setText("立即更新（会重启设备）");
+        btn.setText("立即生成一次息屏图（不重启）");
         btn.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
                 btn.setEnabled(false);
-                info.setText("正在更新…（设备将重启进入 recovery 安装）\n\n" + describe());
+                info.setText("正在生成…\n\n" + describe());
                 es.submit(new Runnable() {
                     @Override
                     public void run() {
-                        final boolean ok = CalendarUpdater.run(getApplicationContext(), true);
-                        Log.i(TAG, "manual update ok=" + ok);
+                        boolean success;
+                        try {
+                            android.graphics.Bitmap bmp = DarkCalendarBuilder.build(
+                                    getApplicationContext());
+                            success = bmp != null;
+                            if (success) {
+                                StateStore.markStandbyContentDay(getApplicationContext());
+                                exportPng(bmp);
+                            }
+                        } catch (Throwable t) {
+                            Log.e(TAG, "manual generate failed", t);
+                            success = false;
+                        }
+                        final boolean result = success;
                         new Handler(Looper.getMainLooper()).post(new Runnable() {
                             @Override
                             public void run() {
                                 btn.setEnabled(true);
-                                info.setText("更新结果：" + (ok ? "已触发重启安装" : "失败")
+                                info.setText("生成结果：" + (result ? "成功" : "失败")
                                         + "\n\n" + describe());
                             }
                         });
@@ -74,14 +88,117 @@ public class StatusActivity extends Activity {
         });
         root.addView(btn);
 
+        // 重启更新链的手动入口：明天的闭环验证用。
+        // 注意：会触发 reboot recovery，设备会重启。
+        Button btnReboot = new Button(this);
+        btnReboot.setText("立即执行重启更新（会重启设备）");
+        btnReboot.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                btnReboot.setEnabled(false);
+                info.setText("正在准备重启更新…\n\n" + describe());
+                final Context appCtx = getApplicationContext();
+                es.submit(new Runnable() {
+                    @Override
+                    public void run() {
+                        boolean ok;
+                        try {
+                            ok = CalendarUpdater.run(appCtx, true);
+                        } catch (Throwable t) {
+                            Log.e(TAG, "manual reboot update failed", t);
+                            ok = false;
+                        }
+                        final boolean result = ok;
+                        new Handler(Looper.getMainLooper()).post(new Runnable() {
+                            @Override
+                            public void run() {
+                                btnReboot.setEnabled(true);
+                                info.setText("重启更新："
+                                        + (result ? "已触发（设备即将重启）" : "失败")
+                                        + "\n\n" + describe());
+                            }
+                        });
+                    }
+                });
+            }
+        });
+        root.addView(btnReboot);
+
+        // ---------- 修改每日自动更新时刻 ----------
+        // 实际使用中这个时刻经常要调（比如「睡前 5 分钟」换「早起后」），
+        // 所以在面板上直接改，不用每次走 adb。
+        TextView lblTime = new TextView(this);
+        lblTime.setText("每日自动更新时刻");
+        lblTime.setTextSize(15);
+        lblTime.setPadding(0, 30, 0, 8);
+        root.addView(lblTime);
+
+        final int curHour = StateStore.updateHour(this);
+        final int curMin = StateStore.updateMinute(this);
+        final android.app.TimePickerDialog[] pickerHolder = new android.app.TimePickerDialog[1];
+        final Button btnTime = new Button(this);
+        btnTime.setText(String.format("当前：%02d:%02d　（点击修改）", curHour, curMin));
+        btnTime.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                if (pickerHolder[0] != null && pickerHolder[0].isShowing()) return;
+                android.app.TimePickerDialog dlg = new android.app.TimePickerDialog(
+                        StatusActivity.this,
+                        new android.app.TimePickerDialog.OnTimeSetListener() {
+                            @Override
+                            public void onTimeSet(android.widget.TimePicker view,
+                                                  int hourOfDay, int minute) {
+                                StateStore.setUpdateTime(
+                                        getApplicationContext(), hourOfDay, minute);
+                                // 立刻重排闹钟，让改动马上生效
+                                CalendarUpdater.scheduleDaily(getApplicationContext());
+                                btnTime.setText(String.format("当前：%02d:%02d　（点击修改）",
+                                        hourOfDay, minute));
+                                refresh();
+                            }
+                        },
+                        StateStore.updateHour(StatusActivity.this),
+                        StateStore.updateMinute(StatusActivity.this),
+                        true);
+                pickerHolder[0] = dlg;
+                dlg.show();
+            }
+        });
+        root.addView(btnTime);
+
         setContentView(root);
         refresh();
+        autoGenerate();
     }
 
     @Override
     protected void onResume() {
         super.onResume();
         refresh();
+    }
+
+    /**
+     * 自动生成并导出预览图（供真机核对画面）。
+     *
+     * e-ink 设备上用 adb input tap 触发按钮不可靠（点击事件经常不达），
+     * 所以改成进入页面即自动生成一次，既保证有可核对的产物，
+     * 也省掉手动点击这一步。
+     */
+    private void autoGenerate() {
+        es.submit(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    android.graphics.Bitmap bmp = DarkCalendarBuilder.build(
+                            getApplicationContext());
+                    if (bmp != null) {
+                        exportPng(bmp);
+                    }
+                } catch (Throwable t) {
+                    Log.w(TAG, "auto generate failed: " + t);
+                }
+            }
+        });
     }
 
     @Override
@@ -93,6 +210,24 @@ public class StatusActivity extends Activity {
     private void refresh() {
         if (info == null) return;
         info.setText(describe());
+    }
+
+    /**
+     * 把生成的息屏图导出到 /sdcard/mireader_standby_preview.png。
+     *
+     * 用途：真机核对画面（息屏帧无法用 screencap 抓到），
+     * 也方便老大自己随时看当前渲染结果。
+     */
+    private void exportPng(android.graphics.Bitmap bmp) {
+        try {
+            java.io.FileOutputStream fo = new java.io.FileOutputStream(
+                    "/sdcard/mireader_standby_preview.png");
+            bmp.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, fo);
+            fo.close();
+            Log.i(TAG, "preview written: /sdcard/mireader_standby_preview.png");
+        } catch (Throwable t) {
+            Log.w(TAG, "preview export failed: " + t);
+        }
     }
 
     private String describe() {
@@ -110,12 +245,20 @@ public class StatusActivity extends Activity {
         } catch (Throwable ignore) {
         }
         sb.append('\n');
+        sb.append("── 免重启链 ──\n");
+        sb.append("上次生成：").append(StateStore.standbyContentDay(this)).append('\n');
+        sb.append("今日状态：").append(StateStore.isStandbyContentToday(this) ? "已生成 ✓" : "未生成").append('\n');
+        sb.append('\n');
+        sb.append("── 重启更新链（生产路线）──\n");
         sb.append("上次更新：").append(StateStore.lastUpdateDay(this)).append('\n');
         sb.append("今日状态：").append(StateStore.isUpdatedToday(this) ? "已更新 ✓" : "未更新").append('\n');
-        sb.append("失败计数：").append(StateStore.failCount(this))
-                .append(" / ").append(StateStore.MAX_FAIL).append('\n');
+        sb.append("连续失败：").append(StateStore.failCount(this)).append(" 次\n");
+        sb.append("允许自动重试：").append(StateStore.shouldAutoRun(this) ? "是" : "否").append('\n');
+        sb.append("每日自动更新时刻：")
+                .append(String.format("%02d:%02d",
+                        StateStore.updateHour(this), StateStore.updateMinute(this)))
+                .append('\n');
         sb.append('\n');
-        sb.append("每日自动更新时间：05:10\n");
         sb.append("更新时间：").append(new java.text.SimpleDateFormat(
                 "yyyy-MM-dd HH:mm:ss").format(new java.util.Date())).append('\n');
         return sb.toString();

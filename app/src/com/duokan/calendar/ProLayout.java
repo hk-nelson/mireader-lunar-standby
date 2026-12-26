@@ -29,6 +29,16 @@ public final class ProLayout {
     public static final int FG = 245;
     public static final int MID = 150;
     public static final int LIGHT = 78;
+    /**
+     * 格内农历小字的灰度。
+     *
+     * v9 修正：曾改成 SUB=190，想让农历"更亮"。
+     * 但真机对比证明 v8 的 MID=150 本来就够读（农历段 5810 像素、
+     * 灰度中位 138，黑底 BG=12 上清晰可辨），而提亮 + 压缩 gap
+     * 反而让数字和农历挤成一团。
+     * 所以农历回到 MID=150，SUB 常量保留但不再用于格内农历。
+     */
+    public static final int SUB = 190;
 
     public static final String[] MONTH_CN = {
             "一", "二", "三", "四", "五", "六",
@@ -44,7 +54,40 @@ public final class ProLayout {
     public static final float WD_BOTTOM = WD_TOP + WD_TITLE_H;   // 311
     public static final float GB_LIMIT = 640f;                   // 末行下方横线
 
-    /** Pro 版布局标记（左上留白给系统日期层）。 */
+    // ---------- 左上角日期区 ----------
+    //
+    // 2026-12-26 决策：**左上角不画任何内容，保持 v8 原样的纯留白。**
+    //
+    // 背景：曾尝试过「路线 A —— 自绘左上角日期区」（大日号 + 年月 +
+    // 农历/星期三行），做了 4 个候选给用户选，用户全部否决，
+    // 明确要求「要 v8 版本一模一样的效果」。
+    //
+    // 教训：技术可行（画面自足、不依赖系统隐藏视图）≠ 用户想要。
+    // 息屏日历的左上角留白是构图的一部分，不是待填的坑。
+    //
+    // 常量保留但不再使用，便于日后如需复查。
+    /** 左上区大日号的基准字号。 */
+    public static final float TL_DAY_SIZE = 100f;
+    /** 左上区大日号的墨迹顶 y。 */
+    public static final float TL_DAY_TOP = 26f;
+    /** 「2026年12月」的墨迹顶 y。 */
+    public static final float TL_YM_TOP = 118f;
+    /** 「冬月十八 · 星期六」的墨迹顶 y。 */
+    public static final float TL_SUB_TOP = 152f;
+
+    /**
+     * Pro 版布局标记。
+     *
+     * 历史包袱：早期版本留空左上角，假设系统会在静态图之上再叠一层
+     * 日期（「26 / 2026年12月」）。这个前提是错的——系统的
+     * LunarCalendarView 会自己铺满底色并重画整块内容，不是叠加层，
+     * 所以留白区域永远空着。
+     *
+     * 但「留白」本身是对的：它让报头右侧的月/年/农历/周数成为
+     * 唯一焦点，也是用户认可 v8 观感的原因之一。
+     * 免重启方案里，我们的整屏悬浮层盖住系统息屏图，
+     * 画面完全由本渲染决定 —— 已经是「自足」的，无需再补左上角。
+     */
     public static final boolean PRO_MODE = true;
 
     private ProLayout() {
@@ -84,7 +127,10 @@ public final class ProLayout {
         List<String> yi = YiJiTable.dayYi(ctx, monthGz, dayGz);
         List<String> ji = YiJiTable.dayJi(ctx, monthGz, dayGz);
 
-        // ===== 1. 报头（pro：左上留白给系统日期层）=====
+        // ===== 1. 报头 =====
+        // 左上角保持 v8 原样的纯留白（见 PRO_MODE 处的决策记录）。
+
+        // 右上角：月份大字 / 干支 / 农历 / 周数 / 节气
         P.text(RIGHT, 34, MONTH_CN[m - 1] + "月", 74, true, FG, Painter.Align.RIGHT);
         P.text(RIGHT, 122, y + " · " + yearGz + animal + "年", 27, true, FG, Painter.Align.RIGHT);
         P.text(RIGHT, 160, "农历 " + lunarMonthCn + lunarDayCn, 23, false, FG, Painter.Align.RIGHT);
@@ -186,6 +232,16 @@ public final class ProLayout {
 
         float fDaySize, fSubSize, inkDay, inkSub, dayTop, gap, blkH;
         if (nrows >= 6) {
+            // v9 修正：回滚到 v8 的农历节奏。
+            //
+            // 曾经的错误改动（v9）：以为 13px/MID=150 的农历"看不见"，
+            // 放大到 16px/SUB=190 并把 gap 从 8 压到 6。实测真机：
+            //   v8  农历字高 28px，数字↔农历间隙 17px
+            //   v9  农历字高 32px，数字↔农历间隙 12px
+            // 结果数字和农历挤成一团，整格失去呼吸感——真机观感反而更差。
+            //
+            // 程序化复核证明 v8 的农历本来就可见：农历段 5810 个像素、
+            // 灰度中位 138（黑底 BG=12 上足够辨认）。原判断有误。
             fDaySize = 26; fSubSize = 13;
             inkDay = 20; inkSub = 13;
             dayTop = 1; gap = 8; blkH = 24;

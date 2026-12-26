@@ -7,21 +7,50 @@
 
     <uses-sdk android:minSdkVersion="24" android:targetSdkVersion="27" />
 
-    <!-- recovery 安装 framework-res 需要 -->
-    <uses-permission android:name="android.permission.INSTALL_PACKAGES" />
-    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+    <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+    <!-- 常驻服务用 startForeground 前台化，避免进程被 AMS 判为 cached 后拒绝创建 Service -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
 
     <application
-            android:label="日历息屏"
+        android:label="日历息屏"
         android:allowBackup="false"
         android:persistent="true">
 
-        <!-- 开机自启：重新安排每日闹钟 + 跨天补更 -->
+        <!--
+            息屏日历常驻服务：免重启自动更新的主实现。
+
+            ★ 坑（2026-12-27 实测）：
+              这个 service 在设备上一直起不来 ——
+              `am startservice` 报 "Error: Not found; no service started"，
+              `dumpsys package` 里也查不到它，Service.onCreate 从无日志。
+              但同一 APK 里的 Activity / Receiver 都正常注册。
+              唯一差别：service 节点没有 <intent-filter>。
+              本 ROM 的 PMS 对无 intent-filter 的 service 解析异常。
+              加一个自定义 action 的 intent-filter 后恢复正常。
+        -->
+        <service
+            android:name=".StandbyCalendarService"
+            android:exported="true"
+            android:persistent="true">
+            <intent-filter>
+                <action android:name="com.duokan.calendar.action.STANDBY_SERVICE" />
+            </intent-filter>
+        </service>
+
+        <!-- 开机自启：拉起常驻服务 + 跨天补更 + 重排闹钟 -->
+        <!--
+            directBootAware="true"：让 receiver 在 direct boot 阶段就能注册，
+            开机早期的 LOCKED_BOOT_COMPLETED 也能收到。
+            （2026-12-27 实测：不加这个时，recovery 重启后 BOOT_COMPLETED
+              没有送达本包，日志里查不到 BootReceiver 的任何记录。）
+        -->
         <receiver
             android:name=".BootReceiver"
             android:enabled="true"
-            android:exported="true">
+            android:exported="true"
+            android:directBootAware="true">
             <intent-filter>
                 <action android:name="android.intent.action.BOOT_COMPLETED" />
                 <action android:name="android.intent.action.LOCKED_BOOT_COMPLETED" />
@@ -29,16 +58,28 @@
             </intent-filter>
         </receiver>
 
-        <!-- 每日定时更新
-             exported=false：AlarmManager 通过显式 Intent + PendingIntent 触发，
-             系统身份发送，non-exported 接收器同样能收到（见 CalendarUpdater.pendingIntent）。
-             如需用 adb 手动强制触发，见 docs/DEPLOY.md「手动强制触发」。 -->
+        <!--
+            重启更新链：每日定时更新（reboot recovery 路线）。
+            这是当前生产路线，2026-12-26 起与免重启链并存。
+            免重启链用 StandbyCalendarService，重启链用这个 receiver，
+            两者状态键独立（last_update_day vs standby_content_day）。
+        -->
         <receiver
             android:name=".UpdateReceiver"
             android:enabled="true"
-            android:exported="false">
+            android:exported="true">
             <intent-filter>
                 <action android:name="com.duokan.calendar.action.UPDATE" />
+            </intent-filter>
+        </receiver>
+
+        <!-- 运行时修改每日更新时刻（不重建 APK 就能改） -->
+        <receiver
+            android:name=".SetTimeReceiver"
+            android:enabled="true"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="com.duokan.calendar.action.SET_TIME" />
             </intent-filter>
         </receiver>
 
@@ -53,5 +94,7 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
-        </application>
+
+
+    </application>
 </manifest>

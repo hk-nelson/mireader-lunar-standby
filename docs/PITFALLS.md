@@ -375,3 +375,197 @@ Android 8.1 能直接用 CFF/OTF 子集，导出时**保留 OTF 格式**即可�
 
 `lunar_python` 的 `getDayInChinese()` 在跨月时会返回缩写的「十廿九」。
 要显示完整的「十月廿九」，必须**显式拼接月份名**。
+
+---
+
+## 19. ★ `setInexactRepeating` 在 Android 8.1 上会被加 18 小时窗口
+
+**症状**：闹钟名义时间是 `05:10`，但实际**永远不触发**（等一天也可能不触发）。
+
+`dumpsys alarm` 看真相：
+
+```text
+tag=*walarm*:com.duokan.calendar.action.UPDATE
+type=0 when=2026-12-27 05:10:00
+window=+18h0m0s0ms          ← 关键
+repeatInterval=86400000
+```
+
+Android 8.1 允许系统为了省电给 inexact 闹钟加最多 18 小时的窗口。
+所以 `05:10` 只是**名义**触发时间，实际最早可能到 `23:10` 之后。
+
+**修法**：改用精确闹钟。
+
+```java
+// 错
+alarm.setInexactRepeating(AlarmManager.RTC_WAKEUP, t, 86400000L, pi);
+
+// 对
+alarm.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, t, pi);
+```
+
+改完 `window=0`，实测误差 30ms 内触发。
+
+**注意**：`setExactAndAllowWhileIdle` 是**单次**闹钟，没有重复语义。
+必须自己在每次触发完成后重排下一天：
+
+```java
+// UpdateReceiver 里，更新流程走完之后
+CalendarUpdater.rearmNextDay(appCtx);
+```
+
+而且**设备重启后 AlarmManager 里的闹钟会全部清空**，
+所以「reboot 之前排好下一天」和「开机后重排」两处都要有。
+
+---
+
+## 20. ★ Service 被 AMS 静默跳过：`am startservice` 报 "Not found" 是假象
+
+**症状**：
+
+```bash
+adb shell am startservice -n com.duokan.calendar/.StandbyCalendarService
+# Error: Not found; no service started
+```
+
+但组件明明在 APK 里（`aapt dump xmltree` 看得到），Manifest 也声明了。
+
+**根因**：进程当时处于 **cached / empty** 状态（AMS 判定为可回收的空闲进程）。
+这种状态下 AMS 会跳过 Service 创建，而 `am` 把「没找到组件」和「被拒绝创建」
+混成同一个错误信息。
+
+**诊断方法**：先把进程提到前台再启动。
+
+```bash
+adb shell am start -n com.duokan.calendar/.StatusActivity
+adb shell am startservice -n com.duokan.calendar/.StandbyCalendarService
+# → 这时候就正常了
+```
+
+用 `dumpsys activity processes` 可以看到：
+
+```text
+cached=true empty=true      ← 冷进程的典型特征
+```
+
+**修法**：用 `startForegroundService` + `startForeground`。
+
+```java
+if (Build.VERSION.SDK_INT >= 26) {
+    ctx.startForegroundService(intent);
+} else {
+    ctx.startService(intent);
+}
+```
+
+---
+
+## 21. ★ Android 8.0+ 前台服务通知必须挂 NotificationChannel
+
+**症状**：调用 `startForeground()` 后进程立刻被杀：
+
+```text
+am_crash: Bad notification for startForeground:
+RuntimeException: invalid channel for service notification:
+    Notification(channel=null ...)
+```
+
+连带症状：`am broadcast` 报 `Unable to launch app ... process is bad`。
+
+**原因**：Android 8.0 起，前台服务通知必须指定 `NotificationChannel`。
+用旧构造函数 `new Notification.Builder(this)` 建出来的通知 channel 为 null。
+
+**修法**：
+
+```java
+NotificationManager nm = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
+if (Build.VERSION.SDK_INT >= 26) {
+    NotificationChannel ch = new NotificationChannel(
+            "calendar_standby", "日历息屏", NotificationManager.IMPORTANCE_LOW);
+    ch.setShowBadge(false);
+    nm.createNotificationChannel(ch);
+    b.setChannelId("calendar_standby");     // 必须
+}
+b.setSmallIcon(android.R.drawable.ic_menu_my_calendar);
+nm.notify(ID, b.build());
+```
+
+顺带：`android.R.drawable.ic_menu_calendar` **不存在**，
+这个 SDK 里只有 `ic_menu_my_calendar`。
+
+---
+
+## 22. ★ BootReceiver 需要 `directBootAware="true"`
+
+**症状**：设备重启后，App 根本没收到 `BOOT_COMPLETED`，闹钟没重排。
+
+Android 8.1 的 direct boot 阶段用户凭据还没解锁，App 在
+`LOCKED_BOOT_COMPLETED` 时收到的广播会被投递到 **direct boot aware** 的组件。
+没声明的话，广播直接被丢掉。
+
+**修法**：
+
+```xml
+<receiver
+    android:name=".BootReceiver"
+    android:enabled="true"
+    android:directBootAware="true"
+    android:exported="true">
+    <intent-filter>
+        <action android:name="android.intent.action.LOCKED_BOOT_COMPLETED" />
+        <action android:name="android.intent.action.BOOT_COMPLETED" />
+    </intent-filter>
+</receiver>
+```
+
+实测两个 action 都能进 `BootReceiver`，闹钟成功重排。
+
+---
+
+## 23. ★ 验证「到点是否真的更新了」不能只看日志
+
+**陷阱**：`StateStore` 有「今天已更新」幂等标记。
+不清掉它，到点会走 skip 分支，日志显示一切正常，但**其实什么都没做**。
+
+而且即使清掉了，如果当天图已经生成过，**md5 也不会变**
+（幂等更新，内容相同）——只看 md5 前后对比会误判。
+
+**正确验证方法**（三步）：
+
+```text
+1. 先把壁纸刷成别的日期（昨天），记录 md5
+2. 清「今天已更新」标记
+3. 等到点触发，看 md5 是否变回今天的值
+```
+
+刷指定日期的图：
+
+```bash
+adb shell am broadcast -a com.duokan.calendar.action.SET_TIME \
+  --ez set_date true --ei year 2026 --ei month 12 --ei day 26 \
+  -n com.duokan.calendar/.SetTimeReceiver
+```
+
+实测证据（2026-12-27）：
+
+```text
+触发前（12-26 的图）  9c03560a30879ba10ac8727618070c45
+触发后（12-27 的图）  3b84267f4668653c1fcda8d9a9202443
+```
+
+---
+
+## 24. 装包后包处于 stopped 状态，广播会静默失败
+
+**症状**：`adb install -r` 之后立刻发广播，没任何日志、进程也不起来。
+
+**原因**：`adb install` 会把包标记为 stopped，AMS 拒绝向 stopped 包投递
+广播，直到有组件被显式启动。
+
+**绕过**：先启动一次 Activity。
+
+```bash
+adb shell am start -n com.duokan.calendar/.StatusActivity
+```
+
+（`am start` 本身能成功，因为它是显式启动组件，属于「解除 stopped」的操作。）

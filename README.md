@@ -12,7 +12,7 @@
 一套**设备端自足**的方案：
 
 ```text
-每天 05:10  AlarmManager 触发
+每天定时  AlarmManager 精确触发（默认 05:33，可改）
   → App 自己生成当天农历 PNG（1404×1872）
   → App 自己改写 /system/framework/framework-res.apk 里的 photo5..8
   → App 拷一份预制 OTA 包到 /cache/recovery/
@@ -88,7 +88,31 @@ adb shell am broadcast \
 adb shell md5sum /system/framework/framework-res.apk
 ```
 
-→ 之后每天 05:10 自动进行。
+→ 之后每天定时自动进行。
+
+---
+
+## 改每日更新时刻
+
+**设备端（推荐，不需要电脑）**
+
+打开「日历息屏」App，底部有「每日自动更新时刻」，点开即时间选择器，
+选完立即重排闹钟，当场生效。
+
+**adb**
+
+```bash
+# 改成 06:10
+adb shell am broadcast -a com.duokan.calendar.action.SET_TIME \
+  --ei hour 6 --ei minute 10 -n com.duokan.calendar/.SetTimeReceiver
+
+# 查询当前设置
+adb shell am broadcast -a com.duokan.calendar.action.SET_TIME \
+  -n com.duokan.calendar/.SetTimeReceiver
+```
+
+时刻存在 `StateStore` 里，**跨重启保留**。改完后闹钟会排到下一个该时刻
+（已过的时刻排到明天）。
 
 ---
 
@@ -110,7 +134,7 @@ python3 tools/render_lunar_standby.py \
 ```text
 app/
   AndroidManifest.xml            共享 UID android.uid.system
-  src/com/duokan/calendar/*.java  15 个类
+  src/com/duokan/calendar/*.java 17 个类
   assets/
     data_terms.txt                节气日期 + 月干支分段 + 节日表
     data_yiji.txt                 宜忌表 + 词库

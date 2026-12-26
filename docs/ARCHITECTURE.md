@@ -48,10 +48,10 @@
                      ┌─────────────────────────────────────┐
                      │  Android 系统（正常运行）             │
                      │                                     │
- 05:10 AlarmManager  │   UpdateReceiver                     │
+ 05:33 AlarmManager  │   UpdateReceiver                     │
  (RTC_WAKEUP,        │     └→ CalendarUpdater.run()        │
-  repeat 86400000)   │        └→ RecoveryUpdater.runFull() │
-                     │             ├─ DarkCalendarBuilder │
+  setExactAndAllow-  │        └→ RecoveryUpdater.runFull() │
+  WhileIdle, 单次)   │             ├─ DarkCalendarBuilder │
                      │             │    └→ ProLayout        │
                      │             │       + AndroidPainter │
                      │             │    → 1404×1872 PNG    │
