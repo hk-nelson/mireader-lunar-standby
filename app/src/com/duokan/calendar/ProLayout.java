@@ -147,19 +147,19 @@ public final class ProLayout {
         P.text(M + 42, 852 + DY, jiS, fitSize(jiS, 25, RIGHT - M - 42, P), true,
                 FG, Painter.Align.LEFT);
 
-        P.rule(M, RIGHT, 896 + DY, FG, 3);
+        P.rule(M, RIGHT, 890 + DY, FG, 3);
 
         // ===== 5. 年程 =====
         int n = dayOfYear(y, m, d);
         int total = 365 + (isLeap(y) ? 1 : 0);
         float pct = n * 100f / total;
 
-        P.text(M, 912 + DY, n + "/" + total + " 天", 25, true, FG, Painter.Align.LEFT);
-        P.text(M, 946 + DY, "第 " + isoWeek + " 周 · 已过 " + fmt1(pct) + "%",
+        P.text(M, 904 + DY, n + "/" + total + " 天", 25, true, FG, Painter.Align.LEFT);
+        P.text(M, 938 + DY, "第 " + isoWeek + " 周 · 已过 " + fmt1(pct) + "%",
                 21, false, MID, Painter.Align.LEFT);
 
-        // 进度条
-        float barY = 986 + DY, barH = 16;
+        // 进度条（整条含下边框必须落在基准高 1024 以内，否则底边被画布裁掉）
+        float barY = 968 + DY, barH = 16;
         P.strokeRect(M, barY, RIGHT, barY + barH, FG, 2);
         float end = M + 3 + Math.round((RIGHT - M - 6) * pct / 100f);
         if (end > M + 3) {
@@ -170,7 +170,7 @@ public final class ProLayout {
         String[] nf = Festivals.nextFestival(ctx, y, m, d);
         int dist = Integer.parseInt(nf[1]);
         String fs = (dist == 0) ? ("今日 · " + nf[0]) : ("距 " + nf[0] + " 还有 " + dist + " 天");
-        P.text(RIGHT, 936 + DY, fs, 24, true, FG, Painter.Align.RIGHT);
+        P.text(RIGHT, 928 + DY, fs, 24, true, FG, Painter.Align.RIGHT);
     }
 
     /**

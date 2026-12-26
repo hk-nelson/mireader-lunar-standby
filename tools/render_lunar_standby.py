@@ -490,7 +490,7 @@ def _render_body(d: date, out: str, out_w, out_h, pro=False):
     txt(dr, (M, 846 + DY), "忌", f_yj_label)
     txt(dr, (M + 42, 852 + DY), ji_s, fit(dr, ji_s, f_yj, RIGHT - M - 42))
 
-    rule(dr, M, RIGHT, 896 + DY, FG, 3)
+    rule(dr, M, RIGHT, 890 + DY, FG, 3)
 
     # ===== 5. 年程 =====
     n = d.timetuple().tm_yday
@@ -498,12 +498,12 @@ def _render_body(d: date, out: str, out_w, out_h, pro=False):
     pct = n * 100.0 / total
 
     f_yr = font(25, bold=True)
-    txt(dr, (M, 912 + DY), f"{n}/{total} 天", f_yr)
-    txt(dr, (M, 946 + DY), f"第 {d.isocalendar()[1]} 周 · 已过 {pct:.1f}%", font(21), fill=MID)
+    txt(dr, (M, 904 + DY), f"{n}/{total} 天", f_yr)
+    txt(dr, (M, 938 + DY), f"第 {d.isocalendar()[1]} 周 · 已过 {pct:.1f}%", font(21), fill=MID)
 
-    # 进度条
+    # 进度条（整条含下边框必须落在基准高 1024 以内，否则底边被画布裁掉）
     bar_x0, bar_x1 = M, RIGHT
-    bar_y, bar_h = 986 + DY, 16
+    bar_y, bar_h = 968 + DY, 16
     dr.rectangle([bar_x0, bar_y, bar_x1, bar_y + bar_h], outline=FG, width=2)
     end = bar_x0 + 3 + round((bar_x1 - bar_x0 - 6) * pct / 100.0)
     if end > bar_x0 + 3:
@@ -516,7 +516,7 @@ def _render_body(d: date, out: str, out_w, out_h, pro=False):
         fs = f"今日 · {fname}"
     else:
         fs = f"距 {fname} 还有 {fdist} 天"
-    txt(dr, (RIGHT, 936 + DY), fs, f_fest, anchor="rt")
+    txt(dr, (RIGHT, 928 + DY), fs, f_fest, anchor="rt")
 
     if out_w and out_h:
         img = img.resize((out_w, out_h), Image.LANCZOS)

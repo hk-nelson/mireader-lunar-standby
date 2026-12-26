@@ -107,7 +107,42 @@ int baseline = Math.round(by * sy - bb.top);
 
 ---
 
-## 5. Python 侧：基准坐标与画布像素不能混用
+## 5. 描边矩形：下边框会被画布裁掉
+
+**症状**：底部进度条看起来「没画完」——只有上边框和填充，下边框不见了。
+
+**原因**：进度条用 `strokeRect` / `rectangle(outline=)` 画整条边框。
+基准系里 `barY + barH` 超过 `1024`（含 `DY` 偏移后同样成立），
+**超出画布的部分直接被裁掉**。
+
+v7 的错：`barY = 986 + DY`，pro 模式 `DY=30` → 下边框落在 1032 > 1024。
+缩放到 1404×1872 后，下边框在画布 y≈1887，画布高只有 1872 → **裁掉**。
+
+实机表现：只剩 y=1857 的上边框 + 一段填充，看起来像一条没画完的横线。
+
+**修法**：给底部元素留安全边距。
+
+```text
+基准系：barY + barH ≤ 1024    ← 硬约束
+v8：   barY = 968 + DY = 998  → 底边 1014，下方留 16px
+```
+
+**验证方法**（别靠肉眼看图）：
+
+```python
+A = np.array(Image.open(png).convert('L'))
+H, W = A.shape
+# 找底部最后一条连续 >1000px 的亮行，往下看有没有完整下边框
+# 若长横线紧贴 H-1，说明被裁了
+```
+
+> 双实现还有一处固有的 2px 差异：Java `drawRect` 描边**居中**在坐标上
+> （strokeWidth/2 向外溢出），Python `rectangle(outline=)` **向内**。
+> 这是历史一致的已知差异，不是缺陷。
+
+---
+
+## 6. Python 侧：基准坐标与画布像素不能混用
 
 **症状**：宜忌那行文字被缩得特别小（字号缩过头）。
 
@@ -132,7 +167,7 @@ def textlength_base(self, s, font=None):
 
 ---
 
-## 6. Python 侧：`fit()` 降字号时必须保持 scale
+## 7. Python 侧：`fit()` 降字号时必须保持 scale
 
 **症状**：和第 5 条一起出现——文字小到不像话。
 
@@ -148,7 +183,7 @@ f = _make_font(size, bold=True, scale=scale)
 
 ---
 
-## 7. ZipPatcher：STORED 条目必须预置 size/crc
+## 8. ZipPatcher：STORED 条目必须预置 size/crc
 
 **症状**：`java.util.zip.ZipException: STORED entry missing size for entry`
 
@@ -167,7 +202,7 @@ zi.CRC = crc32(data);
 
 ---
 
-## 8. App 能写哪些路径（system UID 也不行）
+## 9. App 能写哪些路径（system UID 也不行）
 
 实测（Android 8.1，`android.uid.system`）：
 
@@ -184,7 +219,7 @@ WRITE FAIL /data/mogu
 
 ---
 
-## 9. 「今天已更新」标记必须在 reboot 之前写
+## 10. 「今天已更新」标记必须在 reboot 之前写
 
 **症状**：设备每次开机都重新装一次，陷入重启循环。
 
@@ -202,7 +237,7 @@ RecoveryUpdater.runFull(ctx, true, () -> {
 
 ---
 
-## 10. `reboot` 的 API 用法（Android 8.1）
+## 11. `reboot` 的 API 用法（Android 8.1）
 
 **Android 8.1 的 `IPowerManager` 只有三参重载**：
 
@@ -231,7 +266,7 @@ reboot.invoke(ipm, false, "recovery", false);
 
 ---
 
-## 11. recovery 侧约束
+## 12. recovery 侧约束
 
 ```text
 - recovery 启动时 /system、/vendor 都未挂载
@@ -250,7 +285,7 @@ recovery 只做 `cp`。这样 recovery 脚本能简单到不出错。
 
 ---
 
-## 12. 判据：必须看真实息屏帧
+## 13. 判据：必须看真实息屏帧
 
 在息屏状态下 `screencap` 只能拿到**全黑 framebuffer**（e-ink 限制），
 但 `adb pull /system/framework/framework-res.apk` 把资源拉出来看是可以的。
@@ -265,7 +300,7 @@ unzip -p /tmp/fr.apk res/drawable-sw748dp-hdpi-v13/photo5.png > /tmp/p5.png
 
 ---
 
-## 13. 两条已排除的路线（别再浪费时间）
+## 14. 两条已排除的路线（别再浪费时间）
 
 ### 动态 RRO overlay
 
@@ -298,7 +333,7 @@ App → IPowerManager.setCustomerWallPaper(path)
 
 ---
 
-## 14. 双实现一致性怎么验证
+## 15. 双实现一致性怎么验证
 
 Python 和 Java 两套渲染器要保持一致，**不要靠肉眼看**。
 
@@ -320,14 +355,14 @@ prof = mask.sum(axis=1)      # 每行的亮像素数
 
 ---
 
-## 15. 字体：Android 8.1 只吃 CFF/OTF
+## 16. 字体：Android 8.1 只吃 CFF/OTF
 
 用 fontTools 把 PingFang 转 TrueType 会失败（`ModuleNotFoundError: No module named 'cu2qu'`）。
 Android 8.1 能直接用 CFF/OTF 子集，导出时**保留 OTF 格式**即可。
 
 ---
 
-## 16. 宜忌口径
+## 17. 宜忌口径
 
 `lunar_python` 的 `getDayYi()` 必须用**节气月干支 + 日干支**查表，
 不能用普通的「农历月干支」—— 两者在节气的那个月里是不同的。
@@ -336,7 +371,7 @@ Android 8.1 能直接用 CFF/OTF 子集，导出时**保留 OTF 格式**即可�
 
 ---
 
-## 17. 完整农历格式
+## 18. 完整农历格式
 
 `lunar_python` 的 `getDayInChinese()` 在跨月时会返回缩写的「十廿九」。
 要显示完整的「十月廿九」，必须**显式拼接月份名**。
