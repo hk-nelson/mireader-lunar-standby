@@ -1,0 +1,342 @@
+# 踩过的坑（移植前必读）
+
+这些是本项目实测踩出来的，每一条都有具体的症状和修法。
+
+---
+
+## 1. `Paint.setColor(245)` 不是灰度，是 ARGB
+
+**症状**：整张图全黑，但 Bitmap/Canvas 本身正常（加一条 `0xFFFFFFFF` 的白线可见）。
+
+**原因**：Android 的 `Paint.setColor(int)` 收的是完整 ARGB。
+你传 `245` = `0x000000F5` → alpha=245、RGB 全 0 → 几乎全黑。
+
+**修法**：
+
+```java
+static int argb(int gray) {
+    return 0xFF000000 | (gray << 16) | (gray << 8) | gray;
+}
+```
+
+**教训**：画墨水屏风格的黑底白字图，颜色必须显式构造不透明 ARGB，
+不要直接把「灰度值」丢给 `setColor`。
+
+---
+
+## 2. 蔡勒公式写错 → 星期整列错一天
+
+**症状**：2026-03-01 显示在「周六」列，但那天真实是**周日**。
+
+**原因**：蔡勒公式的偏移量搞反了，或者用了变体公式。
+
+**正确实现**：
+
+```java
+private static int zeller(int y, int m, int d) {
+    if (m < 3) { m += 12; y--; }
+    int K = y % 100;
+    int J = y / 100;
+    return (d + (13 * (m + 1)) / 5 + K + K / 4 + J / 4 + 5 * J) % 7;
+    // 返回 h：0=周六, 1=周日, 2=周一, ... 6=周五
+}
+
+static int weekdayMon0(int y, int m, int d) { return (zeller(y, m, d) + 5) % 7; }  // 0=周一
+static int dayOfWeek(int y, int m, int d)   { return (zeller(y, m, d) + 1) % 7; }  // 0=周日
+```
+
+**同时要注意**（很多人想当然）：
+
+```python
+import calendar
+calendar.Calendar(firstweekday=0)   # 0 是 MONDAY，不是周日！
+```
+
+Python 的 `firstweekday=0` = 周一开头。写完务必拿 `datetime.date.weekday()` 对一遍。
+
+**自查方法**（1990–2050 全量验证）：
+
+```python
+bad = 0
+d = datetime.date(1990, 1, 1)
+while d < datetime.date(2050, 1, 1):
+    if d.weekday() != weekday_mon0(d.year, d.month, d.day):
+        bad += 1
+    d += datetime.timedelta(days=1)
+print("mismatch:", bad)   # 必须是 0
+```
+
+---
+
+## 3. 月份网格周数公式错 → 只画 2 行
+
+**症状**：12 月的日历只画出 2 行日期（应该是 5 行）。
+
+**原因**：周数算错。
+
+**修法**（周一开头）：
+
+```java
+int weeks = (firstDowMon0 + daysInMonth + 6) / 7;
+```
+
+其中 `firstDowMon0 = weekdayMon0(y, m, 1)`。
+
+**自查**：数一下 2026-12 有几行、2026-03 有几行、2026-02 有几行，
+跟打印出来的 `weeks` 对上。
+
+---
+
+## 4. 文本基线：不要用 `fm.ascent`
+
+**症状**：整张图所有文字比预期位置低 10~22px，块与块之间的间距全乱。
+
+**原因**：`Paint.FontMetrics.getAscent()` 是字体度量里的 ascent，
+不是实际墨迹的顶部。不同字体的 ascent 和墨迹顶差一截。
+
+**修法**：用 `getTextBounds` 取实际墨迹框。
+
+```java
+Rect bb = new Rect();
+fp.getTextBounds(s, 0, s.length(), bb);
+int baseline = Math.round(by * sy - bb.top);
+```
+
+**API 27 注意**：必须传 `Rect` 参数。
+`getTextBounds(String, int, int)` 是 API 29 才加的重载，编译不过。
+
+---
+
+## 5. Python 侧：基准坐标与画布像素不能混用
+
+**症状**：宜忌那行文字被缩得特别小（字号缩过头）。
+
+**原因**：这个渲染器有两套坐标系：
+
+```text
+基准坐标系 758×1024    ← 版面坐标都用这个
+画布坐标系 1404×1872   ← 实际绘制的像素
+```
+
+`dr.textlength()` 返回的是**画布像素**，但拿去跟**基准坐标**的 limit 比较，
+当然对不上 → 一直缩字号。
+
+**修法**：加一个换算。
+
+```python
+def textlength_base(self, s, font=None):
+    scale = getattr(font, "_mireader_scale", 1.0)
+    w = self.dr.textlength(s, font=font)
+    return w / (scale if scale > 1.0 else 1.0)
+```
+
+---
+
+## 6. Python 侧：`fit()` 降字号时必须保持 scale
+
+**症状**：和第 5 条一起出现——文字小到不像话。
+
+**原因**：降字号时重建字体，忘了带上原来的 scale。
+
+```python
+# 错：font() 默认 scale=1.0，字号缩到基准值，在画布上小一半多
+f = font(size, bold=True)
+
+# 对：保持同一个 scale
+f = _make_font(size, bold=True, scale=scale)
+```
+
+---
+
+## 7. ZipPatcher：STORED 条目必须预置 size/crc
+
+**症状**：`java.util.zip.ZipException: STORED entry missing size for entry`
+
+**原因**：写 STORED 条目时没设 `file_size` / `compress_size` / `CRC`。
+
+**修法**：
+
+```java
+zi.file_size = len(data);
+zi.compress_size = len(data);
+zi.CRC = crc32(data);
+```
+
+**顺带**：framework-res 里绝大多数条目都是 STORED（method=0），
+71.8MB 的 APK 在设备上替换 4 个条目约 **4.5 秒**。
+
+---
+
+## 8. App 能写哪些路径（system UID 也不行）
+
+实测（Android 8.1，`android.uid.system`）：
+
+```text
+WRITE OK   /cache/recovery/_t.txt
+WRITE OK   /cache/recovery/mib/_t.txt      ← 可建多级子目录
+WRITE OK   /cache/_t.txt
+WRITE FAIL /cache/mib/_t.txt                ← root 建的旧目录，不可写
+WRITE FAIL /data/local/tmp
+WRITE FAIL /data/mogu
+```
+
+→ **所有中间文件放 `/cache/recovery/mib/`**，不要用 `/cache/mib`。
+
+---
+
+## 9. 「今天已更新」标记必须在 reboot 之前写
+
+**症状**：设备每次开机都重新装一次，陷入重启循环。
+
+**原因**：reboot 之后进程立刻被杀，写在 reboot 之后的标记根本落不了盘。
+
+**修法**：
+
+```java
+RecoveryUpdater.runFull(ctx, true, () -> {
+    StateStore.markUpdatedToday(ctx);   // 必须在 reboot 前
+});
+```
+
+配合 `fail_count`：连续失败 3 次当天不再自动重试，防止 recovery 装失败时无限重启。
+
+---
+
+## 10. `reboot` 的 API 用法（Android 8.1）
+
+**Android 8.1 的 `IPowerManager` 只有三参重载**：
+
+```java
+reboot(boolean confirm, String reason, boolean wait)
+```
+
+**没有** `reboot(String, String, String)`（那是 Android 9+）。
+
+```java
+Class<?> smc = Class.forName("android.os.ServiceManager");
+Object sm = smc.getMethod("getService", String.class).invoke(null, "power");
+Class<?> stub = Class.forName("android.os.IPowerManager$Stub");
+Object ipm = stub.getMethod("asInterface", android.os.IBinder.class).invoke(null, sm);
+Method reboot = null;
+for (Method m : ipm.getClass().getMethods()) {
+    if (m.name.equals("reboot") && m.getParameterTypes().length == 3) {
+        reboot = m; break;
+    }
+}
+reboot.invoke(ipm, false, "recovery", false);
+```
+
+降级方案依次是：隐藏 API `PowerManager.reboot(String)` →
+`sys.powerctl` 属性 → `com.mgs.sysexec`。
+
+---
+
+## 11. recovery 侧约束
+
+```text
+- recovery 启动时 /system、/vendor 都未挂载
+- /system/bin/toybox 在 /system 未挂载时不存在
+  → run_program: execv failed: No such file or directory
+- run_program 不经过 shell
+  → > 重定向、&&、管道全失效，只能用 cp/chmod/mkdir
+- package_extract_file 可写 /system、/cache，不能直接写分区
+- /vendor 挂 rw 后 cp 仍失败；写 /system 可行
+- 结尾必须 unmount("/system")
+- mount() 可能返回空字符串，不能 assert
+```
+
+**关键 trick**：不要在 recovery 里生成文件，而是让 Android 侧把文件准备好，
+recovery 只做 `cp`。这样 recovery 脚本能简单到不出错。
+
+---
+
+## 12. 判据：必须看真实息屏帧
+
+在息屏状态下 `screencap` 只能拿到**全黑 framebuffer**（e-ink 限制），
+但 `adb pull /system/framework/framework-res.apk` 把资源拉出来看是可以的。
+
+```bash
+adb pull /system/framework/framework-res.apk /tmp/fr.apk
+unzip -p /tmp/fr.apk res/drawable-sw748dp-hdpi-v13/photo5.png > /tmp/p5.png
+```
+
+**曾经的误判**：手动 `AssetManager.addOverlayPath()` 读到米白底的图，
+以为 overlay 生效了。那只是手动加载了 APK 内容，不代表 system_server 会用。
+
+---
+
+## 13. 两条已排除的路线（别再浪费时间）
+
+### 动态 RRO overlay
+
+```text
+resource 0x01080000 drawable/alert_dark_frame PUBLIC
+resource 0x01080614 drawable/photo5                  ← 非 PUBLIC
+```
+
+`photo5..8` 是 **private 资源**，Android 8.1 的 RRO 只能覆盖 public 资源。
+overlay 装得上、enable 得了、idmap 也重建了，但 **system_server 根本不用它**。
+
+### 厂商「自定义息屏图」接口
+
+厂商 UI 有「本地壁纸路径」入口，但链路是断的：
+
+```text
+App → IPowerManager.setCustomerWallPaper(path)
+    → PowerManagerService.setMoguCustomerWallPaper(path)
+      → MoguWallPaper.setWallPaperProp(path)
+        → 只写属性 persist.sys.mogu.wallpaper
+        → 结束（没人读）
+```
+
+实测 `MoguWallPaper.setCustomWallPaper()` 返回 **false**，`/data/mogu` 不可写。
+
+### framework `setCalendarView()` / `LunarCalendarView`
+
+当前固件里 `setCalendarView()` 是**死代码**（四个正常轮换分支都绕过它）；
+`LunarCalendarView` 输出的是**多看熊猫启动页海报**，不是月历。
+
+---
+
+## 14. 双实现一致性怎么验证
+
+Python 和 Java 两套渲染器要保持一致，**不要靠肉眼看**。
+
+用**行投影**程序化比对：
+
+```python
+mask = gray > 140
+prof = mask.sum(axis=1)      # 每行的亮像素数
+# 连续非零行合成「块」，比较块数与每块起始行
+```
+
+实测结果：
+
+```text
+日期          Python  Java   结果
+2026-12-26    25 块   25 块   最大位移 1px
+2026-03-01    27 块   27 块   最大位移 1px
+```
+
+---
+
+## 15. 字体：Android 8.1 只吃 CFF/OTF
+
+用 fontTools 把 PingFang 转 TrueType 会失败（`ModuleNotFoundError: No module named 'cu2qu'`）。
+Android 8.1 能直接用 CFF/OTF 子集，导出时**保留 OTF 格式**即可。
+
+---
+
+## 16. 宜忌口径
+
+`lunar_python` 的 `getDayYi()` 必须用**节气月干支 + 日干支**查表，
+不能用普通的「农历月干支」—— 两者在节气的那个月里是不同的。
+
+另外，注意**只取前 4 项**（`yi[:4]` / `ji[:4]`），整份列表塞进版面会挤爆。
+
+---
+
+## 17. 完整农历格式
+
+`lunar_python` 的 `getDayInChinese()` 在跨月时会返回缩写的「十廿九」。
+要显示完整的「十月廿九」，必须**显式拼接月份名**。

@@ -1,0 +1,57 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="com.duokan.calendar"
+    android:versionCode="1"
+    android:versionName="1.0"
+    android:sharedUserId="android.uid.system">
+
+    <uses-sdk android:minSdkVersion="24" android:targetSdkVersion="27" />
+
+    <!-- recovery 安装 framework-res 需要 -->
+    <uses-permission android:name="android.permission.INSTALL_PACKAGES" />
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
+
+    <application
+            android:label="日历息屏"
+        android:allowBackup="false"
+        android:persistent="true">
+
+        <!-- 开机自启：重新安排每日闹钟 + 跨天补更 -->
+        <receiver
+            android:name=".BootReceiver"
+            android:enabled="true"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.LOCKED_BOOT_COMPLETED" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+            </intent-filter>
+        </receiver>
+
+        <!-- 每日定时更新
+             exported=false：AlarmManager 通过显式 Intent + PendingIntent 触发，
+             系统身份发送，non-exported 接收器同样能收到（见 CalendarUpdater.pendingIntent）。
+             如需用 adb 手动强制触发，见 docs/DEPLOY.md「手动强制触发」。 -->
+        <receiver
+            android:name=".UpdateReceiver"
+            android:enabled="true"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="com.duokan.calendar.action.UPDATE" />
+            </intent-filter>
+        </receiver>
+
+        <!-- 状态面板：查看更新状态、手动触发 -->
+        <activity
+            android:name=".StatusActivity"
+            android:exported="true"
+            android:label="日历息屏"
+            android:launchMode="singleTask">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+        </application>
+</manifest>

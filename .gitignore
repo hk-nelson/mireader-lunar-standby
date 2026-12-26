@@ -1,0 +1,29 @@
+# ---- 密钥（绝不入库） ----
+*.p12
+*.pem
+*.key
+*.jks
+*.keystore
+otacert
+*.pk8
+*.x509.*
+
+# ---- 构建产物 ----
+build/
+toolchain/
+*.apk
+framework-res*.apk
+*.original.apk
+
+# 注意：app/assets/ota_update.zip **入库**。
+#   它是用 AOSP 公开 device 测试密钥签名的预制 OTA 包（约 1.2MB），
+#   clone 下来即可直接 ./build.sh 打包出可用的 App。
+#   想改内容用 tools/build_ota.py 重新生成。
+
+# ---- 系统文件 ----
+.DS_Store
+Thumbs.db
+
+# ---- 备份 ----
+*.img
+*.bak
