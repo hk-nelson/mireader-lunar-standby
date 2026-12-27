@@ -33,8 +33,12 @@ public class UpdateReceiver extends BroadcastReceiver {
                 //   必须在重启前排好才能保证明天同一时刻还会触发。
                 CalendarUpdater.rearmNextDay(appCtx);
 
-                boolean ok = CalendarUpdater.run(appCtx, force);
-                Log.i(TAG, "update result ok=" + ok);
+                // ★ 按显示模式分派：免重启模式不重启设备。
+                boolean ok = StateStore.isNorebootMode(appCtx)
+                        ? NorebootUpdater.run(appCtx, force)
+                        : CalendarUpdater.run(appCtx, force);
+                Log.i(TAG, "update result ok=" + ok
+                        + " mode=" + StateStore.displayMode(appCtx));
             }
         }).start();
     }

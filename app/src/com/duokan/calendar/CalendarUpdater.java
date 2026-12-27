@@ -7,6 +7,7 @@ import android.content.Intent;
 import android.os.Build;
 import android.util.Log;
 
+import java.lang.reflect.Method;
 import java.util.Calendar;
 
 /**
@@ -20,10 +21,15 @@ import java.util.Calendar;
  *   5. reboot recovery -> recovery 自动安装 -> 自动重启回 Android
  *
  * 幂等：同一天只做一次（StateStore）。
+ *
+ * ★ 2026-12-27：这一整套只服务于「重启模式」（方案 A）。
+ *   免重启模式由常驻服务自己在息屏时检查日期跨天，不用 AlarmManager，
+ *   见 StateStore.displayMode / NorebootUpdater。
  */
 public class CalendarUpdater {
 
     private static final String TAG = "CalUpdater";
+
     private static final String ACTION_UPDATE = "com.duokan.calendar.action.UPDATE";
 
     /** 每日更新时刻（时）。默认值，最终以 StateStore 里存的值为准。 */
@@ -34,6 +40,11 @@ public class CalendarUpdater {
     /** 保证同一时刻只有一个更新流程在跑 */
     private static final Object LOCK = new Object();
 
+    /** 更新来源：定时任务（闹钟触发） */
+    public static final int SRC_SCHEDULED = 0;
+    /** 更新来源：手动触发（App 按钮 / 调试广播） */
+    public static final int SRC_MANUAL = 1;
+
     // -----------------------------------------------------------------
     // 对外入口
     // -----------------------------------------------------------------
@@ -41,21 +52,56 @@ public class CalendarUpdater {
     /**
      * 执行一次完整更新（含 reboot recovery）。
      *
-     * @param force true 时忽略「今天已更新」判断
+     * @param force true 时忽略去重判断
      */
     public static boolean run(Context ctx, boolean force) {
+        // 兼容旧调用：默认当作定时任务（这是闹钟路径的语义）
+        return run(ctx, force, SRC_SCHEDULED);
+    }
+
+    /**
+     * 执行一次完整更新（含 reboot recovery）。
+     *
+     * ★ 2026-12-27 修复的关键点：
+     *   去重判断必须区分来源。
+     *   之前只有一份「今天已更新」标记，手动点一次「立即执行重启更新」
+     *   就把当天的定时任务也一起挡掉了 —— 表现为
+     *   「设了预定时间，到点没动静、不重启」。
+     *
+     *   现在：
+     *     定时任务 → 只跟「定时任务自己的完成日」去重
+     *     手动触发 → 跟随真实更新状态（可以覆盖当天的定时任务）
+     *
+     * @param force  true 时忽略所有去重判断
+     * @param source SRC_SCHEDULED / SRC_MANUAL
+     */
+    public static boolean run(Context ctx, boolean force, int source) {
         synchronized (LOCK) {
-            if (!force && StateStore.isUpdatedToday(ctx)) {
-                Log.i(TAG, "already updated today (" + StateStore.today() + "), skip");
-                return true;
+            if (!force) {
+                boolean dup;
+                if (source == SRC_SCHEDULED) {
+                    dup = StateStore.isScheduledRunToday(ctx);
+                    if (dup) {
+                        Log.i(TAG, "定时任务今天已跑过（"
+                                + StateStore.scheduledRunDay(ctx) + "），skip");
+                    }
+                } else {
+                    dup = StateStore.isUpdatedToday(ctx);
+                    if (dup) {
+                        Log.i(TAG, "手动触发：今天已更新过（"
+                                + StateStore.lastUpdateDay(ctx) + "），skip");
+                    }
+                }
+                if (dup) return true;
             }
-            return doRun(ctx);
+            return doRun(ctx, source);
         }
     }
 
-    private static boolean doRun(Context ctx) {
+    private static boolean doRun(Context ctx, final int source) {
         try {
-            Log.i(TAG, "=== daily update start " + StateStore.today() + " ===");
+            Log.i(TAG, "=== daily update start " + StateStore.today()
+                    + " source=" + (source == SRC_MANUAL ? "manual" : "scheduled") + " ===");
 
             RecoveryUpdater.Result r = RecoveryUpdater.runFull(ctx, true, new Runnable() {
                 @Override
@@ -63,6 +109,15 @@ public class CalendarUpdater {
                     // reboot 前落盘「今天已更新」，否则进程被杀会丢标记，
                     // recovery 装完重启回来后会重复更新。
                     StateStore.markUpdatedToday(ctx);
+                    // ★ 定时任务的完成日也必须在这里落盘（2026-12-27）：
+                    //   runFull 内部会触发 reboot recovery，进程随即被杀，
+                    //   doRun 后面的代码根本执行不到。
+                    //   所以凡是「跨进程存活」必须记的账，都放在这个回调里。
+                    if (source == SRC_SCHEDULED) {
+                        StateStore.markScheduledRunToday(ctx);
+                        Log.i(TAG, "定时任务完成日已记录(pre-reboot): "
+                                + StateStore.scheduledRunDay(ctx));
+                    }
                     Log.i(TAG, "state marked updated today (pre-reboot)");
                 }
             });
@@ -88,7 +143,12 @@ public class CalendarUpdater {
     // -----------------------------------------------------------------
 
     /**
-     * 安排每天 UPDATE_HOUR:UPDATE_MINUTE 更新。
+     * 安排每天 UPDATE_HOUR:UPDATE_MINUTE 更新（仅重启模式用）。
+     *
+     * ★ 2026-12-27：免重启模式不排这个闹钟。
+     *   免重启链是常驻服务自己在息屏时检查日期跨天，
+     *   根本用不到 AlarmManager —— 排了反而会让系统反复拉起服务，徒增功耗。
+     *   开关切到免重启时会把已排的闹钟取消掉（见 cancelDaily）。
      *
      * ★ 关键坑（2026-12-27 实测踩到）：
      *   原来用的是 setInexactRepeating()，Android 8.1 会给它强制加一个
@@ -137,6 +197,36 @@ public class CalendarUpdater {
     }
 
     /**
+     * 取消每日闹钟（切到免重启模式时调用）。
+     *
+     * 用同一个 PendingIntent 取消，否则系统会认为是另一个闹钟而取消不掉。
+     */
+    public static void cancelDaily(Context ctx) {
+        try {
+            AlarmManager am = (AlarmManager) ctx.getSystemService(Context.ALARM_SERVICE);
+            if (am == null) return;
+            PendingIntent pi = pendingIntent(ctx);
+            am.cancel(pi);
+            Log.i(TAG, "daily alarm cancelled");
+        } catch (Throwable t) {
+            Log.w(TAG, "cancel daily alarm failed", t);
+        }
+    }
+
+    /**
+     * 按当前显示模式决定要不要排闹钟。
+     *
+     * 重启模式 → 排；免重启模式 → 取消。
+     */
+    public static void applyScheduleForMode(Context ctx) {
+        if (StateStore.isNorebootMode(ctx)) {
+            cancelDaily(ctx);
+        } else {
+            scheduleDaily(ctx);
+        }
+    }
+
+    /**
      * 重新排下一天的闹钟。
      *
      * 必须在每次触发后调用 —— 因为 setExactAndAllowWhileIdle 不重复。
@@ -145,11 +235,154 @@ public class CalendarUpdater {
      *   2. BootReceiver 开机时（设备重启后 AlarmManager 的闹钟会全部清空）
      */
     public static void rearmNextDay(Context ctx) {
+        if (StateStore.isNorebootMode(ctx)) {
+            // 免重启模式没有每日闹钟，无需重排
+            return;
+        }
         try {
             scheduleDaily(ctx);
         } catch (Throwable t) {
             Log.e(TAG, "rearm failed", t);
         }
+    }
+
+    /**
+     * 以 system uid 拉起免重启链的常驻服务。
+     *
+     * ★ 2026-12-27 实测坑（重要）：
+     *   本 App 装在 /system，进程跑在 **android.uid.system（uid 1000）**。
+     *   对这种 uid，Context.startForegroundService() 会抛：
+     *       "Calling a method in the system process without a qualified user"
+     *   ——因为 system 进程的 Context 没有 user 身份，
+     *   startForegroundService 必须指明在哪个 user 下启动。
+     *   结果就是服务 onCreate 根本不执行，日志只有一行警告。
+     *
+     *   解法：调用 Context 的 startForegroundServiceAsUser(intent, userId)
+     *   （ContextImpl 里的系统内部方法），userId 取 UserHandle.USER_CURRENT。
+     *   拿不到就退回普通 startForegroundService。
+     */
+    public static boolean startStandbyService(Context ctx) {
+        return startStandbyService(ctx, null);
+    }
+
+    /**
+     * 同上，但可以带一个 action（例如让服务重新加载图片）。
+     */
+    public static boolean startStandbyService(Context ctx, String action) {
+        try {
+            Intent svc = new Intent(ctx, StandbyCalendarService.class);
+            if (action != null) svc.setAction(action);
+            if (android.os.Build.VERSION.SDK_INT >= 26) {
+                // 优先用 startForegroundServiceAsUser
+                try {
+                    // ★ 这个 ROM 上的签名是
+                    //   ContextWrapper.startForegroundServiceAsUser(Intent, UserHandle)
+                    //   —— 第二个参数是 UserHandle 对象，不是 int。
+                    //   传 int 会抛 IllegalArgumentException:
+                    //     "argument 2 has type android.os.UserHandle, got java.lang.Integer"
+                    Method m = findMethodLoose(ctx.getClass(),
+                            "startForegroundServiceAsUser", 2);
+                    if (m == null) {
+                        Log.w(TAG, "找不到 startForegroundServiceAsUser");
+                    } else {
+                        m.setAccessible(true);
+                        Class<?> p2 = m.getParameterTypes()[1];
+                        Object arg;
+                        // 直接按名字判断，避免 isAssignableFrom 在这个 ROM 上
+                        // 因类加载器差异返回 false 而走错分支。
+                        if ("android.os.UserHandle".equals(p2.getName())) {
+                            // ★ 关键坑：不要用 UserHandle.USER_CURRENT 字段。
+                            //   这个 ROM 上 USER_CURRENT 是 **int** 类型字段
+                            //   （不是 UserHandle 对象），f.get(null) 拿到的是
+                            //   Integer → invoke 抛
+                            //     "argument 2 has type android.os.UserHandle,
+                            //      got java.lang.Integer"
+                            //   改用静态方法 getCurrentUserHandle() 拿真正的对象；
+                            //   没有就退回 UserHandle.of(userId)。
+                            Class<?> uh = Class.forName("android.os.UserHandle");
+                            Object h = null;
+                            try {
+                                java.lang.reflect.Method gm =
+                                        uh.getDeclaredMethod("getCurrentUserHandle");
+                                gm.setAccessible(true);
+                                h = gm.invoke(null);
+                            } catch (Throwable ignore) { }
+                            if (h == null) {
+                                try {
+                                    java.lang.reflect.Method of =
+                                            uh.getDeclaredMethod("of", int.class);
+                                    of.setAccessible(true);
+                                    h = of.invoke(null, Integer.valueOf(0));
+                                } catch (Throwable ignore) { }
+                            }
+                            if (h != null) {
+                                arg = h;
+                            } else {
+                                Log.w(TAG, "拿不到 UserHandle 对象，退回 int");
+                                arg = Integer.valueOf(0);
+                            }
+                        } else {
+                            arg = Integer.valueOf(0);   // int userId
+                        }
+                        Log.i(TAG, "DBG arg 类型=" + arg.getClass().getName()
+                                + " 期望=" + p2.getName());
+                        m.invoke(ctx, svc, arg);
+                        Log.i(TAG, "常驻服务已拉起（startForegroundServiceAsUser, "
+                                + p2.getName() + "=" + arg + ")"
+                                + (action != null ? " action=" + action : ""));
+                        return true;
+                    }
+                } catch (Throwable t) {
+                    Log.w(TAG, "startForegroundServiceAsUser 失败，退回普通调用: " + t);
+                }
+                ctx.startForegroundService(svc);
+            } else {
+                ctx.startService(svc);
+            }
+            Log.i(TAG, "常驻服务已拉起（startForegroundService）");
+            return true;
+        } catch (Throwable t) {
+            Log.e(TAG, "拉起常驻服务失败", t);
+            return false;
+        }
+    }
+
+    /** 沿类链找方法（隐藏 API 常不在本类上）。 */
+    private static Method findMethod(Class<?> cls, String name, Class<?>... args) {
+        while (cls != null) {
+            try {
+                return cls.getDeclaredMethod(name, args);
+            } catch (NoSuchMethodException e) {
+                cls = cls.getSuperclass();
+            } catch (Throwable t) {
+                return null;
+            }
+        }
+        return null;
+    }
+
+    /**
+     * 沿类链按「方法名 + 参数个数」找方法。
+     *
+     * ★ 为什么不用精确签名（2026-12-27 实测）：
+     *   ContextImpl.startForegroundServiceAsUser 在这个 ROM 上的
+     *   第二个参数类型不是 int（getDeclaredMethod(name, Intent, int) 找不到），
+     *   但方法确实存在。所以改用「名字 + 参数个数」宽松匹配，
+     *   再按第 2 个参数是 int 就传 userId，否则传 UserHandle 反射构造。
+     */
+    private static Method findMethodLoose(Class<?> cls, String name, int argCount) {
+        while (cls != null) {
+            try {
+                for (Method mm : cls.getDeclaredMethods()) {
+                    if (mm.getName().equals(name)
+                            && mm.getParameterTypes().length == argCount) {
+                        return mm;
+                    }
+                }
+            } catch (Throwable ignore) { }
+            cls = cls.getSuperclass();
+        }
+        return null;
     }
 
     /** 立即触发一次（用于测试 / 开机补偿） */

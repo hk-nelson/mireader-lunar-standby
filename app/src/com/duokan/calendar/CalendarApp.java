@@ -1,6 +1,7 @@
 package com.duokan.calendar;
 
 import android.app.Application;
+import android.content.Intent;
 import android.util.Log;
 
 /**
@@ -26,7 +27,15 @@ public class CalendarApp extends Application {
     public void onCreate() {
         super.onCreate();
         try {
-            CalendarUpdater.scheduleDaily(this);
+            // ★ 2026-12-27：按显示模式分派。
+            //   重启模式 → 补排每日闹钟（重启链专用）。
+            //   免重启模式 → 闹钟用不到；改为确保常驻服务在跑。
+            if (StateStore.isNorebootMode(this)) {
+                Log.i("CalendarApp", "免重启模式：确保常驻服务在运行");
+                CalendarUpdater.startStandbyService(this);
+            } else {
+                CalendarUpdater.scheduleDaily(this);
+            }
         } catch (Throwable t) {
             Log.w("CalendarApp", "启动时补排每日闹钟失败", t);
         }

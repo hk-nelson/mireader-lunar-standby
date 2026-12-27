@@ -2,6 +2,7 @@ package com.duokan.calendar;
 
 import android.app.Activity;
 import android.content.Context;
+import android.content.Intent;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
@@ -91,7 +92,9 @@ public class StatusActivity extends Activity {
         // 重启更新链的手动入口：明天的闭环验证用。
         // 注意：会触发 reboot recovery，设备会重启。
         Button btnReboot = new Button(this);
-        btnReboot.setText("立即执行重启更新（会重启设备）");
+        btnReboot.setText(StateStore.isNorebootMode(this)
+                ? "立即执行免重启更新（不重启设备）"
+                : "立即执行重启更新（会重启设备）");
         btnReboot.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
@@ -103,7 +106,16 @@ public class StatusActivity extends Activity {
                     public void run() {
                         boolean ok;
                         try {
-                            ok = CalendarUpdater.run(appCtx, true);
+                            // ★ 按显示模式分派：
+                            //   重启模式 → recovery 重启更新
+                            //   免重启模式 → 只生成 PNG + 刷新悬浮层，不重启
+                            ok = StateStore.isNorebootMode(getApplicationContext())
+                                    ? NorebootUpdater.run(getApplicationContext(), true)
+                                    // ★ 手动触发用 SRC_MANUAL：
+                                    //   手动更新不应该把当天的定时任务也标记掉
+                                    //   （否则定时任务到点会 skip，表现为「到点不重启」）
+                                    : CalendarUpdater.run(getApplicationContext(), true,
+                                            CalendarUpdater.SRC_MANUAL);
                         } catch (Throwable t) {
                             Log.e(TAG, "manual reboot update failed", t);
                             ok = false;
@@ -113,8 +125,10 @@ public class StatusActivity extends Activity {
                             @Override
                             public void run() {
                                 btnReboot.setEnabled(true);
-                                info.setText("重启更新："
-                                        + (result ? "已触发（设备即将重启）" : "失败")
+                                boolean nr = StateStore.isNorebootMode(getApplicationContext());
+                                info.setText((nr ? "免重启更新：" : "重启更新：")
+                                        + (result ? (nr ? "已完成" : "已触发（设备即将重启）")
+                                                  : "失败")
                                         + "\n\n" + describe());
                             }
                         });
@@ -123,6 +137,45 @@ public class StatusActivity extends Activity {
             }
         });
         root.addView(btnReboot);
+
+        // ---------- 显示模式开关（重启 / 免重启）----------
+        TextView lblMode = new TextView(this);
+        lblMode.setText("显示模式");
+        lblMode.setTextSize(15);
+        lblMode.setPadding(0, 30, 0, 8);
+        root.addView(lblMode);
+
+        final Button btnMode = new Button(this);
+        btnMode.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                // 在两种模式之间切换
+                String cur = StateStore.displayMode(StatusActivity.this);
+                String next = StateStore.MODE_REBOOT.equals(cur)
+                        ? StateStore.MODE_NOREBOOT
+                        : StateStore.MODE_REBOOT;
+                StateStore.setDisplayMode(getApplicationContext(), next);
+                // 切换后立刻生效：
+                //   重启模式 → 排每日闹钟（重启链要闹钟）
+                //   免重启模式 → 取消闹钟 + 拉起常驻服务
+                CalendarUpdater.applyScheduleForMode(getApplicationContext());
+                if (StateStore.MODE_NOREBOOT.equals(next)) {
+                    CalendarUpdater.startStandbyService(getApplicationContext());
+                } else {
+                    // 切回重启模式：停掉常驻服务，免得它遮住系统的方案 A 图
+                    try {
+                        stopService(new Intent(getApplicationContext(),
+                                StandbyCalendarService.class));
+                    } catch (Throwable t) {
+                        Log.w(TAG, "停止常驻服务失败: " + t);
+                    }
+                }
+                updateModeButton(btnMode);
+                refresh();
+            }
+        });
+        root.addView(btnMode);
+        updateModeButton(btnMode);
 
         // ---------- 修改每日自动更新时刻 ----------
         // 实际使用中这个时刻经常要调（比如「睡前 5 分钟」换「早起后」），
@@ -170,7 +223,6 @@ public class StatusActivity extends Activity {
         refresh();
         autoGenerate();
     }
-
     @Override
     protected void onResume() {
         super.onResume();
@@ -178,8 +230,9 @@ public class StatusActivity extends Activity {
         //   闹钟在 App 进程被 force-stop / 被系统杀时会一并被取消，
         //   且不会自动恢复 —— 结果就是「昨天还在自动更新，今天不更新了」。
         //   这里在每次打开界面时幂等补排一次（同一个 PendingIntent，重复排只是覆盖）。
+        //   免重启模式用不到闹钟，改由 applyScheduleForMode 取消。
         try {
-            CalendarUpdater.scheduleDaily(this);
+            CalendarUpdater.applyScheduleForMode(this);
         } catch (Throwable t) {
             android.util.Log.w("StatusActivity", "补排每日闹钟失败", t);
         }
@@ -222,6 +275,17 @@ public class StatusActivity extends Activity {
     }
 
     /**
+     * 刷新模式按钮的文案。
+     * 文案直接说明「当前是什么 / 点一下会变成什么」，避免老大点错。
+     */
+    private void updateModeButton(Button btnMode) {
+        boolean noreboot = StateStore.isNorebootMode(this);
+        btnMode.setText(noreboot
+                ? "当前：免重启（点击切换为「重启」）"
+                : "当前：重启（点击切换为「免重启」）");
+    }
+
+    /**
      * 把生成的息屏图导出到 /sdcard/mireader_standby_preview.png。
      *
      * 用途：真机核对画面（息屏帧无法用 screencap 抓到），
@@ -241,6 +305,10 @@ public class StatusActivity extends Activity {
 
     private String describe() {
         StringBuilder sb = new StringBuilder();
+        boolean noreboot = StateStore.isNorebootMode(this);
+        sb.append("显示模式：")
+                .append(noreboot ? "免重启" : "重启（方案 A）")
+                .append('\n');
         sb.append("今天：").append(StateStore.today()).append('\n');
         try {
             java.util.Calendar c = java.util.Calendar.getInstance();

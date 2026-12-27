@@ -249,7 +249,13 @@ public class StandbyCalendarService extends Service {
                     }
                     // ★ 走 decodeFile 路径，与系统渲染 framework 资源一致。
                     //   实测：Canvas 直画的 Bitmap 少一半中间灰，e-ink 上偏淡。
-                    setBackgroundFromFile(path);
+                    if (StateStore.isSystemDecodePath(StandbyCalendarService.this)) {
+                        // ★ 复现系统的完整链：decodeResource 的 1.25×密度放大
+                        //   → ImageView FIT_XY 缩回 → 与重启链像素级同源。
+                        setBackgroundFromFileSystemPath(path);
+                    } else {
+                        setBackgroundFromFile(path);
+                    }
                 }
             });
             primed = true;
@@ -287,8 +293,27 @@ public class StandbyCalendarService extends Service {
         }
     }
 
+    /** 同上，但复现系统完整的「密度放大 → FIT_XY 缩回」链 */
+    private void setBackgroundFromFileSystemPath(String path) {
+        if (lcvHolder != null) {
+            lcvHolder.setBackgroundFromFileSystemPath(path);
+        }
+    }
+
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
+        // ★ 2026-12-27：收到重载信号时重新生成 + 刷新（免重启链的每日更新入口）
+        if (intent != null
+                && NorebootUpdater.ACTION_RELOAD.equals(intent.getAction())) {
+            log("收到重载信号");
+            primed = false;
+            new Thread(new Runnable() {
+                @Override
+                public void run() {
+                    primeContent();
+                }
+            }).start();
+        }
         return START_STICKY;
     }
 
@@ -316,22 +341,38 @@ public class StandbyCalendarService extends Service {
             //     我们的渲染（GPU 路径）中间灰(32-64) 像素 = 20302
             //   GPU 纹理上传路径少了色彩空间转换，笔画边缘的中间灰被压掉，
             //   农历小字和日期格子在 e-ink 上就"淡"得几乎看不见。
+            int overlayType = StateStore.getOverlayType(StandbyCalendarService.this);
+            // ★ flags 必须逐位等于系统 SuspendLogo 窗口（实测 fl=#1010518）
+            //
+            //   系统位分解：
+            //     0x1000000  厂商位（FLAG_LAYOUT_IS_SCREEN? 厂商自定义）
+            //     0x0010000  FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS
+            //     0x0000400  FLAG_FULLSCREEN
+            //     0x0000100  FLAG_LAYOUT_IN_SCREEN
+            //     0x0000018  FLAG_NOT_FOCUSABLE | FLAG_NOT_TOUCHABLE
+            //   注意：系统**没有** FLAG_LAYOUT_NO_LIMITS(0x200)，
+            //   也**没有** 0x80000000(FLAG_LAYOUT_IN_SCREEN 的另一枚)。
+            //   之前用常量拼装会多出 0x80000000 且漏掉 0x10000，
+            //   导致息屏时的窗口合成路径与系统不同。
+            int flags = 0x1010518;
             WindowManager.LayoutParams lp = new WindowManager.LayoutParams(
                     WindowManager.LayoutParams.MATCH_PARENT,
                     WindowManager.LayoutParams.MATCH_PARENT,
-                    2010,                                 // TYPE_SYSTEM_ERROR，baseLayer 261000
-                    WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
-                            | WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
-                            | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
-                            | WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+                    overlayType,
+                    flags,
                     PixelFormat.RGBX_8888);
             lp.dimAmount = 0f;
             lp.systemUiVisibility = 0x706;
+            int rm = StateStore.getRefreshMode(StandbyCalendarService.this);
+            if (!setRefreshMode(lp, rm)) {
+                Log.w(TAG, "设置 refreshMode 失败");
+            }
+            Log.i(TAG, "悬浮层 window type = " + overlayType + " refreshMode = " + rm);
 
             // title 必须是 "SuspendLogo"，WMS 才会走系统息屏那条特殊路径
-            Field tf = lp.getClass().getDeclaredField("mTitle");
-            tf.setAccessible(true);
-            tf.set(lp, "SuspendLogo");
+            String title = StateStore.getOverlayTitle(StandbyCalendarService.this);
+            setWindowTitle(lp, title);
+            Log.i(TAG, "悬浮层 title = " + title);
 
             // ★ 内容改用系统原生 LunarCalendarView（2026-12-27）：
             //   背景 = 我们运行期生成的图
@@ -343,9 +384,55 @@ public class StandbyCalendarService extends Service {
             View lcvRoot = lsv.getRoot();
 
             FrameLayout fr = new FrameLayout(this);
-            fr.addView(lcvRoot, new FrameLayout.LayoutParams(
-                    WindowManager.LayoutParams.MATCH_PARENT,
-                    WindowManager.LayoutParams.MATCH_PARENT));
+
+            // ★ 测试色：整层刷纯色，用来验证「我们的层是否真的参与显示」
+            //
+            // ★★ 2026-12-27 重要更正：
+            //   之前的实现是 fr.addView(lcvRoot) 之后再 fr.setBackgroundColor(tc)。
+            //   背景画在子 View 之下，而 lcvRoot 是满屏的，
+            //   → 纯色被完全盖住，息屏帧里当然看不到红色。
+            //   → 之前据此得出的「我们的层没有参与显示」结论是无效的，必须重做。
+            //
+            //   正确做法：测试色模式下完全不挂日历子 View，
+            //   让纯色成为唯一可见内容。
+            int tc = StateStore.getTestColor(StandbyCalendarService.this);
+            boolean marker = StateStore.isMarker(StandbyCalendarService.this);
+            boolean nocontent = StateStore.isNoContent(StandbyCalendarService.this);
+            if (tc != 0 && !marker) {
+                View solid = new View(this);
+                solid.setBackgroundColor(tc);
+                fr.addView(solid, new FrameLayout.LayoutParams(
+                        WindowManager.LayoutParams.MATCH_PARENT,
+                        WindowManager.LayoutParams.MATCH_PARENT));
+                Log.i(TAG, "★ 测试色模式：整层纯色 " + Integer.toHexString(tc)
+                        + "（不挂日历子 View）");
+            } else if (nocontent) {
+                // ★ 空内容模式：我们的窗口存在但完全不画内容。
+                //   用途：验证「熄屏帧里到底是谁在显示」——
+                //   若息屏帧仍是系统日历图 → 系统层独立显示；
+                //   若息屏帧变空 → 我们才是显示者，系统层被我们遮住。
+                fr.setBackgroundColor(0x00000000);
+                Log.i(TAG, "★ 空内容模式：窗口存在但无任何可见内容");
+            } else {
+                fr.addView(lcvRoot, new FrameLayout.LayoutParams(
+                        WindowManager.LayoutParams.MATCH_PARENT,
+                        WindowManager.LayoutParams.MATCH_PARENT));
+                if (marker) {
+                    // ★ 标记条：区分「我们的层」和「系统层」的唯一手段。
+                    //   方案A 的日历图本身是暗色(mean≈26.8)，和系统层几乎一样，
+                    //   纯靠整帧像素无法判断是谁在显示。
+                    //   在我们的层顶部压一条醒目的红色横条：
+                    //     - 帧里出现红条 → 我们的层在最上面且真的显示了
+                    //     - 帧里没有红条 → 我们的层被系统层盖住
+                    View bar = new View(this);
+                    bar.setBackgroundColor(0xFFFF0000);
+                    FrameLayout.LayoutParams blp = new FrameLayout.LayoutParams(
+                            WindowManager.LayoutParams.MATCH_PARENT, 200);
+                    blp.gravity = android.view.Gravity.TOP;
+                    fr.addView(bar, blp);
+                    Log.i(TAG, "★ 标记模式：我们的层顶部加红色横条（200px）");
+                }
+            }
             fr.setSystemUiVisibility(0x706);
 
             wm.addView(fr, lp);
@@ -356,6 +443,66 @@ public class StandbyCalendarService extends Service {
         } catch (Throwable t) {
             log("建层失败: " + t);
         }
+    }
+
+    /**
+     * 设置窗口 title（厂商私有字段 mTitle）。
+     *
+     * ★ 2026-12-27 实测坑：
+     *   mTitle 不在 WindowManager.LayoutParams 本类上，
+     *   getDeclaredField 会抛 NoSuchFieldException，必须沿类链逐层找。
+     */
+    private void setWindowTitle(WindowManager.LayoutParams lp, String title) {
+        Class<?> c = lp.getClass();
+        while (c != null) {
+            try {
+                Field f = c.getDeclaredField("mTitle");
+                f.setAccessible(true);
+                f.set(lp, title);
+                return;
+            } catch (NoSuchFieldException e) {
+                c = c.getSuperclass();
+            } catch (Throwable t) {
+                Log.w(TAG, "设置 title 异常: " + t);
+                return;
+            }
+        }
+        Log.w(TAG, "未找到 mTitle 字段");
+    }
+
+    /**
+     * 设置厂商私有字段 mRefreshMode（e-ink 面板刷新波形模式）。
+     *
+     * ★ 2026-12-27 实测坑（重要）：
+     *   1) 字段真名是 mRefreshMode，不是 refreshMode。
+     *      getField("refreshMode") / getDeclaredField("refreshMode") 都抛
+     *      NoSuchFieldException —— 因为该字段带 m 前缀。
+     *   2) 该字段声明在 android.view.WindowManager$LayoutParams 本类上，
+     *      但仍需沿类链查找（用 getDeclaredField 逐层向上）以兼容其他 ROM。
+     *   3) 新建 LayoutParams 时默认值 = 132，等于系统属性
+     *      persist.sys.mRefreshMode 的值；dumpsys 里显示 84 的是 WMS 侧的默认值。
+     *
+     *   系统息屏窗口实测 refreshMode=4。
+     */
+    private boolean setRefreshMode(WindowManager.LayoutParams lp, int value) {
+        Class<?> c = lp.getClass();
+        while (c != null) {
+            try {
+                Field f = c.getDeclaredField("mRefreshMode");
+                f.setAccessible(true);
+                f.setInt(lp, value);
+                Log.i(TAG, "mRefreshMode 已设置为 " + value
+                        + " (声明于 " + c.getName() + ")");
+                return true;
+            } catch (NoSuchFieldException e) {
+                c = c.getSuperclass();
+            } catch (Throwable t) {
+                Log.w(TAG, "设置 mRefreshMode 异常: " + t);
+                return false;
+            }
+        }
+        Log.w(TAG, "未找到 mRefreshMode 字段");
+        return false;
     }
 
     private void setOverlayVisible(boolean visible) {
@@ -489,6 +636,17 @@ public class StandbyCalendarService extends Service {
     /** 熄屏前的全部工作 */
     private void onPrepareSleep() {
         long t1 = SystemClock.uptimeMillis();
+
+        // ★ 2026-12-27：显示模式门控。
+        //   重启模式（方案 A，正式路线）下，
+        //   息屏壁纸由系统自己的 SuspendLogo 窗口从 framework-res 读取，
+        //   我们的悬浮层不能插手 —— 一旦显示就会遮住系统的方案 A 图。
+        //   所以重启模式下整个悬浮层完全不参与。
+        if (!StateStore.isNorebootMode(this)) {
+            log("重启模式：悬浮层不介入，由系统显示 framework-res 息屏图");
+            releaseHoldLock();
+            return;
+        }
 
         // 1) 自然日比对 —— 跨自然日才重新生成
         if (StateStore.isStandbyContentToday(this)) {

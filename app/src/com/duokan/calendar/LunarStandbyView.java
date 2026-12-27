@@ -106,6 +106,17 @@ public class LunarStandbyView {
             bg.setImageBitmap(calendar);
         }
 
+        // ★ 隐藏日期文字（实验用，2026-12-27）
+        //   熄屏时系统层和我们的层都会画同一份日期文字，
+        //   e-ink 面板上墨迹叠加 → 我们的文字明显偏亮（129 vs 系统 87）。
+        //   隐藏我们的文字层，让系统层的文字单独显示，即可验证叠加假说。
+        if (StateStore.isHideText(ctx)) {
+            for (TextView t : texts) {
+                t.setVisibility(View.GONE);
+            }
+            Log.i(TAG, "日期文字层已隐藏（叠加对照实验）");
+        }
+
         // ★ 布局必须与系统 setCalendarView 完全一致（2026-12-27 实测）：
         //
         //   系统：
@@ -202,6 +213,59 @@ public class LunarStandbyView {
             setBackground(b);
         } catch (Throwable t) {
             Log.e(TAG, "setBackgroundFromFile 失败: " + t, t);
+        }
+    }
+
+    /**
+     * ★ 与系统完全同款的解码路径（2026-12-27）。
+     *
+     * 【系统的完整渲染链】
+     *   1. res/drawable-sw748dp-hdpi-v13/photo5.png
+     *      —— PNG 自身尺寸 1404×1872，资源密度 240 (hdpi)
+     *   2. decodeResource：Resources 按 densityDpi(300) / 资源密度(240)
+     *      = 1.25 倍放大解码 → 实际位图 1755×2340
+     *      ★ 实测确认：LcvProbe dump 到 "BitmapDrawable 1755x2340"
+     *   3. ImageView scaleType = FIT_XY，拉到视图尺寸 1404×1872
+     *      —— 即缩回 0.8 倍
+     *   4. 结果：1px 细线被重采样「渗」到相邻行、边缘发灰
+     *
+     * 【为什么之前对不上】
+     *   我们用 decodeFile(inScaled=false) → 1404×1872，
+     *   与视图同尺寸 → FIT_XY 不缩放 → 细线保持锐利。
+     *   所以免重启比重启链「更清晰」，但和系统显示效果不一致。
+     *
+     * 【本方法】
+     *   用 inDensity=240 / inTargetDensity=densityDpi / inScaled=true
+     *   让 BitmapFactory 复现第 2 步的 1.25 倍放大，
+     *   之后由 ImageView 的 FIT_XY 复现第 3 步的缩小。
+     *   → 整条链与系统逐像素同源。
+     */
+    public void setBackgroundFromFileSystemPath(String path) {
+        try {
+            java.io.File f = new java.io.File(path);
+            if (!f.exists()) {
+                Log.e(TAG, "背景文件不存在: " + path);
+                return;
+            }
+            android.util.DisplayMetrics dm = ctx.getResources().getDisplayMetrics();
+            android.graphics.BitmapFactory.Options opt =
+                    new android.graphics.BitmapFactory.Options();
+            opt.inPreferredConfig = android.graphics.Bitmap.Config.ARGB_8888;
+            // 复现 decodeResource 的密度缩放：资源密度 240 → 设备 densityDpi
+            opt.inDensity = 240;
+            opt.inTargetDensity = dm.densityDpi;
+            opt.inScaled = true;
+            android.graphics.Bitmap b =
+                    android.graphics.BitmapFactory.decodeFile(path, opt);
+            if (b == null) {
+                Log.e(TAG, "背景解码失败: " + path);
+                return;
+            }
+            Log.i(TAG, "系统同款解码: " + b.getWidth() + "x" + b.getHeight()
+                    + " (densityDpi=" + dm.densityDpi + ")");
+            setBackground(b);
+        } catch (Throwable t) {
+            Log.e(TAG, "setBackgroundFromFileSystemPath 失败: " + t, t);
         }
     }
 

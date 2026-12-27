@@ -17,6 +17,20 @@ public class StateStore {
 
     private static final String PREF = "calendar_state";
     private static final String KEY_LAST_UPDATE_DAY = "last_update_day";
+    /**
+     * 「定时任务专用」的完成日标记（2026-12-27）。
+     *
+     * ★ 为什么必须和 KEY_LAST_UPDATE_DAY 分开：
+     *   之前只有一个 last_update_day，手动点「立即执行重启更新」也会写它，
+     *   于是当天的定时任务到点时命中「already updated today, skip」，
+     *   表现为「设了预定时间，到点没动静、不重启」。
+     *   两个语义必须分开记：
+     *     last_update_day    = 设备上的壁纸数据是不是已经是今天的（真实状态，
+     *                          开机补更靠它判断要不要再跑一次）
+     *     scheduled_run_day  = 今天的「定时任务」自己有没有已经跑过
+     *                          （定时任务的去重只看这个）
+     */
+    private static final String KEY_SCHEDULED_RUN_DAY = "scheduled_run_day";
     /** 免重启架构专用：记录「悬浮层内容对应的自然日」 */
     private static final String KEY_STANDBY_DAY = "standby_content_day";
     private static final String KEY_LAST_ATTEMPT_TS = "last_attempt_ts";
@@ -25,6 +39,17 @@ public class StateStore {
     private static final String KEY_UPDATE_HOUR = "update_hour";
     /** 每日自动更新时刻（分），可运行时改，不用重建 APK */
     private static final String KEY_UPDATE_MINUTE = "update_minute";
+    /**
+     * 显示模式开关（2026-12-27）。
+     *   "reboot"  = 方案 A：生成 PNG → 改写 framework-res 14 项资源
+     *               → recovery 安装 → 重启生效。默认，正式生产路线。
+     *   "noreboot"= 免重启：生成 PNG → App 常驻悬浮层直接显示，不重启设备。
+     */
+    private static final String KEY_DISPLAY_MODE = "display_mode";
+
+    /** 显示模式取值 */
+    public static final String MODE_REBOOT = "reboot";
+    public static final String MODE_NOREBOOT = "noreboot";
 
     /** 连续失败达到这个次数，当天就不再自动重试（防重启循环） */
     public static final int MAX_FAIL = 3;
@@ -35,10 +60,12 @@ public class StateStore {
 
     public static void markUpdatedToday(Context ctx) {
         SharedPreferences sp = ctx.getSharedPreferences(PREF, Context.MODE_PRIVATE);
+        // ★ 用 commit()：这个标记写在 reboot recovery 之前，
+        //   进程随后即被杀，apply() 的异步落盘可能来不及完成。
         sp.edit()
                 .putString(KEY_LAST_UPDATE_DAY, today())
                 .putInt(KEY_FAIL_COUNT, 0)
-                .apply();
+                .commit();
     }
 
     public static boolean isUpdatedToday(Context ctx) {
@@ -49,6 +76,45 @@ public class StateStore {
     public static String lastUpdateDay(Context ctx) {
         SharedPreferences sp = ctx.getSharedPreferences(PREF, Context.MODE_PRIVATE);
         return sp.getString(KEY_LAST_UPDATE_DAY, "(none)");
+    }
+
+    // ---------------- 定时任务专用记账（2026-12-27）----------------
+
+    /**
+     * 标记「今天的定时任务已经跑过」。
+     * 只由定时任务（闹钟触发）路径调用。
+     */
+    public static void markScheduledRunToday(Context ctx) {
+        SharedPreferences sp = ctx.getSharedPreferences(PREF, Context.MODE_PRIVATE);
+        // ★ 用 commit() 而不是 apply()：
+        //   这个标记是在 reboot recovery 之前写的，进程会在几秒内被杀，
+        //   apply() 是异步落盘，有可能来不及写完就被打断，标记丢失，
+        //   结果就是「同一天的定时任务被触发两次」。
+        sp.edit().putString(KEY_SCHEDULED_RUN_DAY, today()).commit();
+    }
+
+    /** 今天的定时任务是否已经跑过（定时任务去重只看这个） */
+    public static boolean isScheduledRunToday(Context ctx) {
+        SharedPreferences sp = ctx.getSharedPreferences(PREF, Context.MODE_PRIVATE);
+        return today().equals(sp.getString(KEY_SCHEDULED_RUN_DAY, ""));
+    }
+
+    /** 定时任务上次跑过的日期（显示用） */
+    public static String scheduledRunDay(Context ctx) {
+        SharedPreferences sp = ctx.getSharedPreferences(PREF, Context.MODE_PRIVATE);
+        return sp.getString(KEY_SCHEDULED_RUN_DAY, "(none)");
+    }
+
+    /** 写入指定的「定时任务完成日」（测试用） */
+    public static void setScheduledRunDay(Context ctx, String day) {
+        SharedPreferences sp = ctx.getSharedPreferences(PREF, Context.MODE_PRIVATE);
+        sp.edit().putString(KEY_SCHEDULED_RUN_DAY, day).commit();
+    }
+
+    /** 清空「定时任务完成日」（测试用） */
+    public static void clearScheduledRunMark(Context ctx) {
+        SharedPreferences sp = ctx.getSharedPreferences(PREF, Context.MODE_PRIVATE);
+        sp.edit().remove(KEY_SCHEDULED_RUN_DAY).commit();
     }
 
     /**
@@ -101,6 +167,147 @@ public class StateStore {
     public static boolean isAbNoBg(Context ctx) {
         SharedPreferences sp = ctx.getSharedPreferences(PREF, Context.MODE_PRIVATE);
         return sp.getBoolean("ab_no_bg", false);
+    }
+
+    /**
+     * 是否走「系统同款解码路径」。
+     *
+     * ★ 2026-12-27：免重启要做到与重启链显示效果一致，必须复现系统的
+     *   完整渲染链：
+     *     decodeResource 按密度放大 1.25×（1404×1872 → 1755×2340）
+     *       → ImageView FIT_XY 缩回 1404×1872
+     *   这一来一回会让 1px 细线被重采样「渗」到相邻行、边缘发灰，
+     *   而重启链显示的正是这个结果。
+     *
+     *   之前我们用 decodeFile(inScaled=false) 直接得 1404×1872，
+     *   与视图同尺寸不缩放 → 线更锐利 → 与重启链不一致。
+     *
+     *   默认 true（与重启链一致）。
+     */
+    public static void setSystemDecodePath(Context ctx, boolean on) {
+        SharedPreferences sp = ctx.getSharedPreferences(PREF, Context.MODE_PRIVATE);
+        sp.edit().putBoolean("system_decode_path", on).apply();
+    }
+
+    public static boolean isSystemDecodePath(Context ctx) {
+        SharedPreferences sp = ctx.getSharedPreferences(PREF, Context.MODE_PRIVATE);
+        return sp.getBoolean("system_decode_path", true);
+    }
+
+    /**
+     * 免重启悬浮层的窗口 type（实验用）。
+     *
+     * ★ 2026-12-27 实测更正：
+     *   之前注释写「系统 2006 → baseLayer 221000，我们 2010 → 261000（更高）」，
+     *   实测反了：
+     *     系统 SuspendLogo#0  z=261000  visibleRegion=[0,0,1404,1872]  ← 在上面，真正显示
+     *     我们的 SuspendLogo#1 z=221000  visibleRegion=[0,0,0,0]      ← 在下面，被完全遮住
+     *   → 免重启其实从未真正显示在屏幕上；看到的画面一直是系统的方案 A 图。
+     *
+     *   要让免重启生效，必须让我们的窗口层级高于系统那个。
+     */
+    public static void setOverlayType(Context ctx, int type) {
+        SharedPreferences sp = ctx.getSharedPreferences(PREF, Context.MODE_PRIVATE);
+        sp.edit().putInt("overlay_type", type).apply();
+    }
+
+    public static int getOverlayType(Context ctx) {
+        SharedPreferences sp = ctx.getSharedPreferences(PREF, Context.MODE_PRIVATE);
+        return sp.getInt("overlay_type", 2010);
+    }
+
+    /**
+     * 免重启悬浮层的测试色（0 = 正常；否则整层刷成纯色）。
+     * 用于验证「我们的层到底有没有参与显示」。
+     */
+    public static void setTestColor(Context ctx, int color) {
+        SharedPreferences sp = ctx.getSharedPreferences(PREF, Context.MODE_PRIVATE);
+        sp.edit().putInt("test_color", color).apply();
+    }
+
+    public static int getTestColor(Context ctx) {
+        SharedPreferences sp = ctx.getSharedPreferences(PREF, Context.MODE_PRIVATE);
+        return sp.getInt("test_color", 0);
+    }
+
+    /**
+     * 标记条开关：在我们的层顶部压一条红色横条，
+     * 用于区分「我们的层」和「系统层」（2026-12-27）。
+     */
+    public static void setMarker(Context ctx, boolean on) {
+        SharedPreferences sp = ctx.getSharedPreferences(PREF, Context.MODE_PRIVATE);
+        sp.edit().putBoolean("marker", on).apply();
+    }
+
+    public static boolean isMarker(Context ctx) {
+        SharedPreferences sp = ctx.getSharedPreferences(PREF, Context.MODE_PRIVATE);
+        return sp.getBoolean("marker", false);
+    }
+
+    /**
+     * 空内容模式：窗口存在但完全不画内容（2026-12-27）。
+     * 用于判定熄屏帧里到底是系统层还是我们的层在显示。
+     */
+    public static void setNoContent(Context ctx, boolean on) {
+        SharedPreferences sp = ctx.getSharedPreferences(PREF, Context.MODE_PRIVATE);
+        sp.edit().putBoolean("nocontent", on).apply();
+    }
+
+    public static boolean isNoContent(Context ctx) {
+        SharedPreferences sp = ctx.getSharedPreferences(PREF, Context.MODE_PRIVATE);
+        return sp.getBoolean("nocontent", false);
+    }
+
+    /**
+     * 隐藏日期文字（叠加对照实验，2026-12-27）。
+     * 熄屏时系统层与我们的层都会画日期，e-ink 墨迹叠加使我们的偏亮。
+     */
+    public static void setHideText(Context ctx, boolean on) {
+        SharedPreferences sp = ctx.getSharedPreferences(PREF, Context.MODE_PRIVATE);
+        sp.edit().putBoolean("hidetext", on).apply();
+    }
+
+    public static boolean isHideText(Context ctx) {
+        SharedPreferences sp = ctx.getSharedPreferences(PREF, Context.MODE_PRIVATE);
+        return sp.getBoolean("hidetext", false);
+    }
+
+    /**
+     * 悬浮层窗口 title（实验用）。
+     *
+     * ★ 2026-12-27 实测：
+     *   title="SuspendLogo" 会触发 WMS 的特殊处理，把我们的窗口
+     *   强行压到 baseLayer 221000，而系统那个息屏窗口在 261000。
+     *   → 我们的层永远在下面，纯红测试色证明完全不参与显示。
+     *   改 title 可以拿到普通层级，看是否就能显示在系统层之上。
+     */
+    public static void setOverlayTitle(Context ctx, String title) {
+        SharedPreferences sp = ctx.getSharedPreferences(PREF, Context.MODE_PRIVATE);
+        sp.edit().putString("overlay_title", title).apply();
+    }
+
+    public static String getOverlayTitle(Context ctx) {
+        SharedPreferences sp = ctx.getSharedPreferences(PREF, Context.MODE_PRIVATE);
+        return sp.getString("overlay_title", "SuspendLogo");
+    }
+
+    /**
+     * 悬浮层的 refreshMode（实验用）。
+     *
+     * ★ 2026-12-27 实测对比（dumpsys window windows）：
+     *   我们的: ty=2010 fl=#1000318 refreshMode=84  mBaseLayer=261000 isVisible=true
+     *   系统的: ty=2006 fl=#1010518 refreshMode=4   mBaseLayer=221000
+     *   → 我们在顶层且 visible，但 e-ink 面板上抓不到红色；
+     *     refreshMode 决定面板是否刷新该层，系统用 4，我们用 84（默认）。
+     */
+    public static void setRefreshMode(Context ctx, int mode) {
+        SharedPreferences sp = ctx.getSharedPreferences(PREF, Context.MODE_PRIVATE);
+        sp.edit().putInt("refresh_mode", mode).apply();
+    }
+
+    public static int getRefreshMode(Context ctx) {
+        SharedPreferences sp = ctx.getSharedPreferences(PREF, Context.MODE_PRIVATE);
+        return sp.getInt("refresh_mode", 4);
     }
 
     // ---------------- 失败计数 / 冷却 ----------------
@@ -165,5 +372,45 @@ public class StateStore {
                 .putInt(KEY_UPDATE_MINUTE, minute)
                 .apply();
         CalendarUpdater.scheduleDaily(ctx, hour, minute);
+    }
+
+    // ---------------- 显示模式开关（重启 / 免重启）----------------
+
+    /**
+     * 读当前显示模式。
+     *
+     * ★ 默认是 "reboot"（方案 A，正式生产路线）。
+     *   未写过这个键、或者值非法，都回落到 reboot —— 保证
+     *   「开关还没设置」和「设置坏了」两种情况下都不会静默退到
+     *   尚未完成验证的免重启链上。
+     */
+    public static String displayMode(Context ctx) {
+        SharedPreferences sp = ctx.getSharedPreferences(PREF, Context.MODE_PRIVATE);
+        String m = sp.getString(KEY_DISPLAY_MODE, MODE_REBOOT);
+        if (MODE_NOREBOOT.equals(m)) return MODE_NOREBOOT;
+        return MODE_REBOOT;
+    }
+
+    /** 是否为免重启模式 */
+    public static boolean isNorebootMode(Context ctx) {
+        return MODE_NOREBOOT.equals(displayMode(ctx));
+    }
+
+    /** 是否为重启模式（方案 A） */
+    public static boolean isRebootMode(Context ctx) {
+        return MODE_REBOOT.equals(displayMode(ctx));
+    }
+
+    /**
+     * 切换显示模式。
+     *
+     * @param mode "reboot" 或 "noreboot"
+     */
+    public static void setDisplayMode(Context ctx, String mode) {
+        if (!MODE_REBOOT.equals(mode) && !MODE_NOREBOOT.equals(mode)) {
+            throw new IllegalArgumentException("bad display mode: " + mode);
+        }
+        SharedPreferences sp = ctx.getSharedPreferences(PREF, Context.MODE_PRIVATE);
+        sp.edit().putString(KEY_DISPLAY_MODE, mode).apply();
     }
 }

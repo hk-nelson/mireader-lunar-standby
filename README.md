@@ -175,6 +175,24 @@ reference/images/                 视觉基准与实机效果图
 | [docs/DEPLOY.md](docs/DEPLOY.md) | 部署步骤、排错、回滚 |
 | [docs/LAYOUT.md](docs/LAYOUT.md) | 版式规格（坐标、字号、规则） |
 | [docs/PITFALLS.md](docs/PITFALLS.md) | **踩过的坑，移植前必读** |
+| [docs/SOLUTION-A-RESOURCE-COVERAGE.md](docs/SOLUTION-A-RESOURCE-COVERAGE.md) | 方案 A 覆盖的 14 项资源、备份与回退 |
+| [docs/FIX-scheduled-update-skip.md](docs/FIX-scheduled-update-skip.md) | 「定时更新到点不重启」的根因与修复 |
+
+---
+
+## 两种显示模式
+
+App 界面里有开关，默认是 **重启（方案 A）**。
+
+| 模式 | 链路 | 每日更新机制 |
+|------|------|-------------|
+| **重启（方案 A，默认）** | 生成 PNG → 改写 framework-res 14 项资源 → recovery 安装 → 重启生效 | AlarmManager 精确闹钟（默认 05:10） |
+| **免重启** | 生成 PNG → App 常驻前台服务 + 悬浮层直接显示 | 常驻服务在息屏时自查日期跨天，**不排闹钟** |
+
+两种模式互斥运行：重启模式下不会拉起悬浮层，免重启模式下不排每日闹钟。
+
+> 注意：免重启链目前是**实验性**的，与方案 A 的显示效果仍有细微差异，
+> 正式使用请留在重启模式。
 
 ---
 
