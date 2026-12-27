@@ -1,22 +1,28 @@
 #!/usr/bin/env bash
 # 小米多看 Pro：把 framework-res.apk 回退到指定版本（recovery 安装，设备重启）
 #
-# ★ 与设备端 App 完全解耦：签名、打包、recovery 触发都在电脑端完成。
-#   即使设备上的 App 被卸载/损坏，这条链依然可用。
+# ★ 与设备端 App 的关系：
+#   签名、打包在电脑端完成；写 /cache/recovery/command 这一步必须由设备上
+#   uid1000 的 App 来做（shell/uid2000 无权写 /cache/recovery）。
+#   这里用我们自己的 com.duokan.calendar（InstallPkgReceiver）承担这个角色 ——
+#   不再依赖厂商工具 com.mgs.sysexec（已于 2026-12-27 卸载）。
 #
 # 用法:
 #   rollback_fr.sh <要安装的 framework-res.apk>
-#   rollback_fr.sh                 # 默认回退到「今天可用状态」（含我们的 photo5..8）
+#   rollback_fr.sh                 # 默认回退到「方案 A 之前可用状态」
+#
+# 环境变量:
+#   MIREADER_SER   设备序列号（默认 29488/00002542）
 set -uo pipefail
 
-BASE="${MIREADER_HOME:-$HOME/.hermes/mireader}"
+BASE="$HOME/.hermes/mireader"
 BT="$BASE/buildtools"
 SIGN="$BASE/signing"
-BUILDPKG="${MIREADER_BUILDPKG:-$HOME/.hermes/scripts/mireader/build_replace_fr2.py}"
-REC="${MIREADER_RECOVERY:-$HOME/.hermes/scripts/recovery_run.sh}"
-SER="${MIREADER_SER:-$(adb devices | awk '$2=="device"{print $1; exit}')}"
+BUILDPKG="$HOME/.hermes/scripts/mireader/build_replace_fr2.py"
+REC="$HOME/.hermes/scripts/recovery_run.sh"
+SER="${MIREADER_SER:-29488/00002542}"
 
-# 默认：2026-12-27 刷机前的可用状态（photo5..8 = 我们的日历图）
+# 默认：2026-12-27 方案 A 刷机前的可用状态
 DEFAULT_FR="$BASE/backups/2026-12-27-pre_topbg/framework-res.current.apk"
 FR="${1:-$DEFAULT_FR}"
 

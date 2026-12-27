@@ -84,6 +84,30 @@
             </intent-filter>
         </receiver>
 
+        <!--
+            外部安装包入口：电脑端把 recovery 安装包交给本 App 去装。
+
+            ★ 为什么需要（2026-12-27）：
+              原回退链依赖厂商工具 com.mgs.sysexec 写 /cache/recovery/command。
+              那是设备自带 App，不是我们装的，不该被依赖（现已卸载）。
+              本 App 同为 android.uid.system + android.permission.RECOVERY，
+              能自己写 command 并 reboot recovery，整条回退链因此完全自持。
+
+            用法（电脑端）：
+              adb push 包.zip /sdcard/_recovery_pkg.zip
+              am broadcast 用 action com.duokan.calendar.action.INSTALL_PKG，
+              extra path 指定 zip 路径，
+              component 指定 com.duokan.calendar/.InstallPkgReceiver
+        -->
+        <receiver
+            android:name=".InstallPkgReceiver"
+            android:enabled="true"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="com.duokan.calendar.action.INSTALL_PKG" />
+            </intent-filter>
+        </receiver>
+
         <!-- 免重启息屏壁纸试验入口（2026-12-27） -->
         <receiver
             android:name=".NorebootReceiver"

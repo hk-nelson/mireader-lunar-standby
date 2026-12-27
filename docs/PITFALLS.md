@@ -262,7 +262,42 @@ reboot.invoke(ipm, false, "recovery", false);
 ```
 
 降级方案依次是：隐藏 API `PowerManager.reboot(String)` →
-`sys.powerctl` 属性 → `com.mgs.sysexec`。
+`sys.powerctl` 属性。
+
+> ★ 2026-12-27 更新：原来还有第四级 `com.mgs.sysexec`
+> （厂商工具 App 跑 `/system/bin/reboot recovery`），已移除。
+> sysexec 是设备自带 App，不是我们装的，不该被依赖（现已卸载）。
+> 现在三级全失败时，由电脑端 `adb reboot recovery` 兜底。
+
+---
+
+## 12. 谁来写 /cache/recovery/command
+
+```text
+shell / adb（uid 2000）  →  /cache/recovery  Permission denied
+uid 1000（system App）   →  可以写
+```
+
+所以**任何需要进 recovery 的操作，都必须由设备上一个 uid1000 的 App 来写 command**。
+
+原先借的是厂商工具 `com.mgs.sysexec`，现已卸载。
+现由我们自己的 `com.duokan.calendar` 承担 —— 它本来就是
+`android.uid.system` + `android.permission.RECOVERY`：
+
+```text
+电脑端 adb push 包.zip → /sdcard/_recovery_pkg.zip
+电脑端 am broadcast → com.duokan.calendar/.InstallPkgReceiver
+        extra path = /sdcard/_recovery_pkg.zip
+        extra reboot = false（只备好 command，不自己重启）
+App    拷贝 → /cache/recovery/update.zip
+App    写 /cache/recovery/command = --update_package=/cache/recovery/update.zip
+App    写 /sdcard/_recovery_ready.txt 作为「已备好」标记
+电脑端 adb reboot recovery
+recovery 自动安装 → 完成 → 自动重启回 Android
+```
+
+`InstallPkgReceiver` 也支持 `extra reboot=true`（默认），
+由 App 自己触发重启（走 IPowerManager 三级降级）。
 
 ---
 

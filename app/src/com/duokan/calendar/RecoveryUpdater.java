@@ -292,7 +292,10 @@ public class RecoveryUpdater {
             Log.e(TAG, "hidden reboot failed", t);
         }
 
-        // 方案 C：sys.powerctl 属性（内核通道）
+        // 方案 D：直接写 sys.powerctl 属性（内核通道）
+        // ★ 2026-12-27：原方案 D 依赖厂商工具 com.mgs.sysexec 去跑
+        //   /system/bin/reboot recovery。该 App 不是我们装的，不应被依赖
+        //   （已卸载，回退链改走 InstallPkgReceiver + 本 App 自举）。
         try {
             Class<?> sp = Class.forName("android.os.SystemProperties");
             Method set = sp.getMethod("set", String.class, String.class);
@@ -303,18 +306,10 @@ public class RecoveryUpdater {
             Log.e(TAG, "sys.powerctl failed", t);
         }
 
-        // 方案 D：SysExec 执行 /system/bin/reboot recovery
-        try {
-            Intent i = new Intent();
-            i.setComponent(new android.content.ComponentName(
-                    "com.mgs.sysexec", "com.mgs.sysexec.ExecActivity"));
-            i.putExtra("cmd", "/system/bin/reboot recovery");
-            i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-            ctx.startActivity(i);
-            Log.i(TAG, "reboot via SysExec");
-        } catch (Throwable t) {
-            Log.e(TAG, "SysExec reboot failed", t);
-        }
+        // 方案 E：adb shell reboot recovery（由电脑端调用时用；设备端无能为力）
+        // 说明：IPowerManager / hidden PowerManager / sys.powerctl 三条路都失败时，
+        //   设备端已无手段；电脑端 rollback_fr.sh 会用 `adb reboot recovery` 兜底。
+        Log.e(TAG, "no reboot method succeeded; caller should fall back to adb reboot recovery");
     }
 
     /** 从 APK assets 拷贝文件到目标路径。 */
