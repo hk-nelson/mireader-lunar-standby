@@ -177,8 +177,9 @@ reference/images/                 视觉基准与实机效果图
 | [docs/PITFALLS.md](docs/PITFALLS.md) | **踩过的坑，移植前必读** |
 | [docs/SOLUTION-A-RESOURCE-COVERAGE.md](docs/SOLUTION-A-RESOURCE-COVERAGE.md) | 方案 A 覆盖的 14 项资源、备份与回退 |
 | [docs/FIX-scheduled-update-skip.md](docs/FIX-scheduled-update-skip.md) | 「定时更新到点不重启」的根因与修复 |
-| [docs/NOREBOOT-ROUTE.md](docs/NOREBOOT-ROUTE.md) | 免重启路线：显示等价性验证、开机自启解法 |
-| [docs/NOREBOOT-CROSSDAY.md](docs/NOREBOOT-CROSSDAY.md) | 免重启路线：跨天更新机制与真机验收 |
+| [docs/NOREBOOT-ROUTE.md](docs/NOREBOOT-ROUTE.md) | 免重启路线：**已判定失败**，悬浮层方案的完整记录（保留作反面参考） |
+| [docs/NOREBOOT-CROSSDAY.md](docs/NOREBOOT-CROSSDAY.md) | 免重启路线：跨天更新机制与真机验收（当时有效，现随路线作废） |
+| [docs/SYSTEM-SUSPEND-MECHANISM.md](docs/SYSTEM-SUSPEND-MECHANISM.md) | **系统息屏壁纸机制梳理**（反汇编还原 + 资源实读 + 新免重启方向） |
 
 ---
 
@@ -186,23 +187,30 @@ reference/images/                 视觉基准与实机效果图
 
 App 界面里有开关，默认是 **重启（方案 A）**。
 
-| 模式 | 链路 | 每日更新机制 |
-|------|------|-------------|
-| **重启（方案 A，默认）** | 生成 PNG → 改写 framework-res 14 项资源 → recovery 安装 → 重启生效 | AlarmManager 精确闹钟 |
-| **免重启（可选）** | 生成 PNG → App 常驻前台服务 + 悬浮层直接显示 | AlarmManager 精确闹钟 → 生成 PNG → 重载悬浮层 |
+| 模式 | 链路 | 每日更新机制 | 状态 |
+|------|------|-------------|------|
+| **重启（方案 A，默认）** | 生成 PNG → 改写 framework-res 14 项资源 → recovery 安装 → 重启生效 | AlarmManager 精确闹钟 | ✅ **正式可用**，零视觉差异 |
+| ~~免重启~~ | 生成 PNG → App 常驻前台服务 + 悬浮层直接显示 | AlarmManager 精确闹钟 → 生成 PNG → 重载悬浮层 | ❌ **已判定失败，不建议使用** |
 
-两种模式互斥运行，且**都排每日精确闹钟**（不依赖进程存活）：
+### 免重启路线为什么被判定失败
 
-```text
-reboot  → 闹钟 → recovery → 重启
-noreboot → 闹钟 → 生成 PNG → reload 悬浮层 → 不重启
-```
+真机试用确认：App 悬浮层是**覆盖在系统壁纸之上的独立 Surface**，与系统
+`SuspendLogo` 窗口是两条平行的显示链，存在两处不可消除的差异：
 
-两条链的记账完全隔离（`last_update_day`/`scheduled_run_day` vs `standby_content_day`），互不污染。
+1. **显示不等价** —— 悬浮层走自己的 e-ink 提交路径，系统窗口命中 WMS 的
+   `title=="SuspendLogo" && type==2006` 特殊分支（重排图层、清焦点、锁输入），
+   图层顺序与刷新时序都不同；
+2. **不稳定** —— 系统的息屏图每次熄屏轮换索引（`photo5/6/7`，第 4 次为空），
+   加上 App 悬浮层生命周期与系统窗口不绑定（服务可能被回收、进程被杀后
+   poll 停在内存里），会出现「熄屏几次就只剩系统壁纸」。
 
-免重启模式已通过真机验收：真实息屏显示、指定日期换图、开机自启、
-每日闹钟到点更新、跨天更新、模式互斥切换。
-详见 [`docs/NOREBOOT-ROUTE.md`](docs/NOREBOOT-ROUTE.md)。
+系统侧机制、堵点与后续可行方向见
+[`docs/SYSTEM-SUSPEND-MECHANISM.md`](docs/SYSTEM-SUSPEND-MECHANISM.md)。
+
+**新免重启必须让系统自己的取图通道显示我们的图，不得再使用 App 悬浮层。**
+已排除的路径（均有硬证据）：RRO 覆盖 `photo5`（该资源非 PUBLIC）、
+厂商 `setCustomerWallPaper`（`showCustomWallPaper()` 恒 false）、
+运行时重载 framework 资源（Android 8.1 无 `updateResourcesForPath`）。
 
 > 免重启模式**不模拟**系统的壁纸轮换（`photo5..8` 索引），
 > 也不覆盖横屏资源。方案 A 更稳，推荐日常使用。
