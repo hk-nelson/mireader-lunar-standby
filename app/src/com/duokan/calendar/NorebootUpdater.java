@@ -48,7 +48,15 @@ public class NorebootUpdater {
      * @param d 日，0 表示当天
      */
     public static boolean run(Context ctx, boolean force, int y, int m, int d) {
-        if (!force && StateStore.isUpdatedToday(ctx)) {
+        // ★ 2026-12-27 改：用 standby_content_day 判重，不再用 last_update_day。
+        //
+        //   原因：last_update_day 是【重启链】的记账（方案 A 的 recovery 更新状态）。
+        //   免重启链和重启链共用它会互相污染：
+        //     先在重启模式更新过 → last_update_day = 今天
+        //     → 切到免重启模式，闹钟触发时被判「今天已更新」→ skip，图不生成
+        //   standby_content_day 才是免重启链自己的记账
+        //   （表示「免重启用的那张图是不是已经是今天的」）。
+        if (!force && StateStore.isStandbyContentToday(ctx)) {
             Log.i(TAG, "already updated today, skip");
             return true;
         }
@@ -80,7 +88,10 @@ public class NorebootUpdater {
                     + " " + f.length() + " bytes");
 
             StateStore.markStandbyContentDay(ctx);
-            StateStore.markUpdatedToday(ctx);
+            // ★ 2026-12-27 改：不再写 last_update_day。
+            //   last_update_day 表示「设备上的方案 A 壁纸数据是否已是今天」，
+            //   而免重启链从不改 framework-res，写它会造成假记账：
+            //   切回重启模式后，定时任务会误判「今天已更新」→ 不再刷方案 A。
             StateStore.markAttempt(ctx, true);
 
             // 通知常驻服务立刻重载（服务没在跑就由它自己启动时读文件）

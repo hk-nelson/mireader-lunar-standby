@@ -253,7 +253,7 @@ BOOT_COMPLETED
 
 | 项 | 状态 | 说明 |
 |---|---|---|
-| 真实自然跨天更新 | ⏳ 未做 | `gen=指定日期` 已验证，但不等同于跨日调度完整验收 |
+| 真实自然跨天更新 | ✅ 已验证 | 用时区跨天做等效验证（12-26 图生成 + 息屏视觉确认），详见 [`NOREBOOT-CROSSDAY.md`](NOREBOOT-CROSSDAY.md) |
 | 同日同内容严格配对对比 | ⏳ 未做 | 需让方案 A 也换成 12-28 图再逐像素比 |
 | 系统壁纸轮换（photo5..8 索引） | ❌ 未复现 | 系统按 `mCurrentWallpaperIndex` 轮换 4 组，App 目前固定 `ANY_PHOTO_RES` |
 | 横屏资源 `photo5_land` / `photo6_land` | ❌ 未覆盖 | 不在 14 项范围内 |

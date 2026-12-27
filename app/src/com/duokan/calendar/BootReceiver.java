@@ -50,6 +50,17 @@ public class BootReceiver extends BroadcastReceiver {
             } else {
                 Log.i(TAG, "免重启模式：等 BOOT_COMPLETED 再拉服务（当前 " + act + "）");
             }
+            // ★ 免重启模式也要排每日闹钟（2026-12-27 改）。
+            //   理由：跨天更新不能只依赖常驻进程的 poll 循环 ——
+            //   进程被杀后 poll 就断了，而 START_STICKY 的重建会撞上
+            //   后台启动限制。闹钟由系统持有，不依赖进程存活。
+            //   设备重启后 AlarmManager 里的闹钟会全部清空，
+            //   所以开机时必须重新排一次。
+            try {
+                CalendarUpdater.scheduleDaily(ctx);
+            } catch (Throwable t) {
+                Log.e(TAG, "排每日闹钟失败", t);
+            }
             return;
         }
 

@@ -675,3 +675,76 @@ reload 路径只调 `loadContent()`。
 
 **验证**：换 12-28 图后，12-28 源图 vs 息屏帧差异 4.282%，
 12-27 源图 vs 息屏帧差异 6.023% → 换图生效。
+
+---
+
+## 27. 两条更新链共用记账标记会互相污染
+
+**症状**：切到免重启模式后，闹钟到点但图不更新（日志 `already updated today, skip`）。
+
+**原因**：`last_update_day` 的语义是「**设备上的方案 A 壁纸数据**是否已是今天」。
+免重启链和重启链共用它：
+
+```text
+在重启模式更新过 → last_update_day = 今天
+  → 切到免重启 → 闹钟触发 → 判「今天已更新」→ skip → 图不生成
+```
+
+反方向也成立：免重启链写了 `last_update_day`，
+切回重启模式后定时任务会误判「今天已更新」→ 不再刷方案 A。
+
+**解法**：两条链各用各的标记。
+
+```text
+last_update_day     → 重启链（方案 A，framework-res 是否已是今天）
+standby_content_day → 免重启链（那张 PNG 是否已是今天的）
+```
+
+免重启链**不再写** `last_update_day`（它从不改 framework-res，写了就是假记账）。
+
+---
+
+## 28. 免重启模式也必须排每日闹钟
+
+**症状**：免重启链的跨天更新依赖常驻服务的 poll 循环
+（`Handler.postDelayed`，每 30 秒检查一次）。
+
+**问题**：poll 住在进程内存里。进程被回收 → poll 断 → 当天图不再更新。
+而 `START_STICKY` 请求的 AMS 重建进程会撞上后台执行限制（本 ROM，system uid 也无豁免），
+服务很可能永远起不来。
+
+**解法**：免重启模式**也排每日精确闹钟**，复用同一条链：
+
+```text
+AlarmManager → UpdateReceiver → NorebootUpdater.run()
+             → 生成 PNG → 写 standby_bg.png → reload 悬浮层（设备不重启）
+```
+
+闹钟由系统持有，不依赖进程存活。
+
+**顺带一个发现**：Android 的后台执行限制对「**正在处理广播**」的 App 有临时豁免窗口。
+所以在闹钟广播拉起的冷进程里，`startForegroundServiceAsUser` 能成功 ——
+不需要透明 Activity 激活（那是开机广播才需要的）。
+
+验收见 [`NOREBOOT-CROSSDAY.md`](NOREBOOT-CROSSDAY.md)。
+
+---
+
+## 29. 改时区可以制造跨天，但不影响已运行进程
+
+无 root 改不了 RTC（`date 122803002026.00` 报 Permission denied，`su` 不存在）。
+可以用时区制造跨天：
+
+```bash
+adb shell setprop persist.sys.timezone Etc/GMT+11   # 本地日期回退一天
+adb shell setprop persist.sys.timezone Asia/Shanghai  # 还原
+```
+
+**但**：改时区**不会**影响已运行进程里的 `SimpleDateFormat` ——
+JVM 的默认时区在进程启动时就固定了。
+所以要观察到跨天，必须让进程重建（`am force-stop` 后再拉起）。
+
+这反而符合真实场景：跨天时进程多半已经重启过。
+
+**另一个坑**：`am force-stop` 会把包置为 `stopped=true`，
+此时普通广播收不到，必须带 `FLAG_INCLUDE_STOPPED_PACKAGES`（`-f 0x20`）。

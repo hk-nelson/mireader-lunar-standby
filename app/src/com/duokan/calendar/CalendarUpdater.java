@@ -216,14 +216,26 @@ public class CalendarUpdater {
     /**
      * 按当前显示模式决定要不要排闹钟。
      *
-     * 重启模式 → 排；免重启模式 → 取消。
+     * ★ 2026-12-27 改：两种模式【都排】闹钟。
+     *
+     *   原来：免重启模式不排，靠常驻服务自己 poll 跨天。
+     *   问题：poll 是 Handler.postDelayed，住在进程内存里。
+     *         进程被系统杀掉 → poll 断 → 当天图不再更新，
+     *         而且 START_STICKY 的「重建进程」会撞上
+     *         Android 8.0 起的后台执行限制（system uid 也无豁免），
+     *         服务很可能永远起不来。
+     *
+     *   现在：免重启模式也排每日精确闹钟，
+     *         复用同一条 AlarmManager → UpdateReceiver → NorebootUpdater 链。
+     *         终点从「recovery + 重启」换成「生成 PNG + 重载悬浮层」，
+     *         设备不重启。
+     *         好处是不依赖进程常驻 —— 闹钟由系统持有，到点系统会拉起进程；
+     *         广播执行期间 App 有临时后台豁免窗口，服务能正常起来。
+     *
+     *   常驻服务的 poll 跨天检测保留，作为第二条兜底路径。
      */
     public static void applyScheduleForMode(Context ctx) {
-        if (StateStore.isNorebootMode(ctx)) {
-            cancelDaily(ctx);
-        } else {
-            scheduleDaily(ctx);
-        }
+        scheduleDaily(ctx);
     }
 
     /**
@@ -235,10 +247,6 @@ public class CalendarUpdater {
      *   2. BootReceiver 开机时（设备重启后 AlarmManager 的闹钟会全部清空）
      */
     public static void rearmNextDay(Context ctx) {
-        if (StateStore.isNorebootMode(ctx)) {
-            // 免重启模式没有每日闹钟，无需重排
-            return;
-        }
         try {
             scheduleDaily(ctx);
         } catch (Throwable t) {

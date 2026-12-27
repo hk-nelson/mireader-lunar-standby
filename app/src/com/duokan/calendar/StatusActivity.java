@@ -156,8 +156,8 @@ public class StatusActivity extends Activity {
                         : StateStore.MODE_REBOOT;
                 StateStore.setDisplayMode(getApplicationContext(), next);
                 // 切换后立刻生效：
-                //   重启模式 → 排每日闹钟（重启链要闹钟）
-                //   免重启模式 → 取消闹钟 + 拉起常驻服务
+                //   两种模式都要排每日闹钟（2026-12-27 改）
+                //   免重启模式的闹钟终点是「生成 PNG + 重载」，不重启
                 CalendarUpdater.applyScheduleForMode(getApplicationContext());
                 if (StateStore.MODE_NOREBOOT.equals(next)) {
                     CalendarUpdater.startStandbyService(getApplicationContext());

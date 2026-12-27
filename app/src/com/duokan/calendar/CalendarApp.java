@@ -28,10 +28,15 @@ public class CalendarApp extends Application {
         super.onCreate();
         try {
             // ★ 2026-12-27：按显示模式分派。
-            //   重启模式 → 补排每日闹钟（重启链专用）。
-            //   免重启模式 → 闹钟用不到；改为确保常驻服务在跑。
+            //   重启模式 → 补排每日闹钟。
+            //   免重启模式 → 同样要补排闹钟！
+            //     免重启链的跨天更新也依赖这个闹钟
+            //     （AlarmManager → UpdateReceiver → NorebootUpdater），
+            //     不再只依赖常驻服务的 poll 循环。
+            //     同时确保常驻服务在跑（负责显示和熄屏前加载）。
             if (StateStore.isNorebootMode(this)) {
-                Log.i("CalendarApp", "免重启模式：确保常驻服务在运行");
+                Log.i("CalendarApp", "免重启模式：补排每日闹钟 + 确保常驻服务在运行");
+                CalendarUpdater.scheduleDaily(this);
                 CalendarUpdater.startStandbyService(this);
             } else {
                 CalendarUpdater.scheduleDaily(this);
