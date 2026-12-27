@@ -119,10 +119,18 @@ resources.arsc 与刷机前一致（未损坏资源表）
 
 | 层 | 位置 | 说明 |
 |---|---|---|
-| ① 设备自动备份 | `/cache/recovery/mib/framework-res.backup.apk` | OTA 脚本 Step2 生成，chmod 777，已实测取回验证 |
+| ① 设备自动备份 | `/cache/mib/framework-res.original.apk` | OTA 脚本 Step2 生成，chmod 777，已实测取回验证 |
 | ② 电脑端「刷机前可用状态」 | `~/.hermes/mireader/backups/2026-12-27-pre_topbg/framework-res.current.apk` | md5 3b84267f… |
 | ③ 电脑端真原厂 | `~/.hermes/mireader/stock/framework-res.original.apk` | 另有副本 |
 | ④ 一键回退脚本 | `~/.hermes/mireader/scripts/rollback_fr.sh` | 电脑端签名+打包+recovery，**完全不依赖设备 App** |
+
+> ⚠️ **备份必须写在 `/cache/mib/`，不能写 `/cache/recovery/mib/`** ——
+> Android 启动后 `/cache/recovery` 会被清空重建，写那儿的备份会真的丢。
+> 但 OTA 包里的新 framework-res **必须从 `/cache/recovery/mib/new_fr.apk` 读**，
+> 因为那是 App（uid1000）能写的唯一位置，`/cache/mib` 是 root 目录 App 写不了。
+>
+> 刷机后 `/cache/recovery/mib/` 里只剩字体和当天 PNG 是**正常现象**，
+> 那不是备份位置。备份在 `/cache/mib/`。
 
 ### 回退方法
 
