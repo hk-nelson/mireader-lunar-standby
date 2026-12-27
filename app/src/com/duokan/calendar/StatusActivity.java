@@ -91,7 +91,7 @@ public class StatusActivity extends Activity {
 
         // 重启更新链的手动入口：明天的闭环验证用。
         // 注意：会触发 reboot recovery，设备会重启。
-        Button btnReboot = new Button(this);
+        final Button btnReboot = new Button(this);
         btnReboot.setText(StateStore.isNorebootMode(this)
                 ? "立即执行免重启更新（不重启设备）"
                 : "立即执行重启更新（会重启设备）");
@@ -99,7 +99,10 @@ public class StatusActivity extends Activity {
             @Override
             public void onClick(View v) {
                 btnReboot.setEnabled(false);
-                info.setText("正在准备重启更新…\n\n" + describe());
+                info.setText((StateStore.isNorebootMode(getApplicationContext())
+                        ? "正在准备免重启更新…"
+                        : "正在准备重启更新…")
+                        + "\n\n" + describe());
                 final Context appCtx = getApplicationContext();
                 es.submit(new Runnable() {
                     @Override
@@ -162,15 +165,17 @@ public class StatusActivity extends Activity {
                 if (StateStore.MODE_NOREBOOT.equals(next)) {
                     CalendarUpdater.startStandbyService(getApplicationContext());
                 } else {
-                    // 切回重启模式：停掉常驻服务，免得它遮住系统的方案 A 图
-                    try {
-                        stopService(new Intent(getApplicationContext(),
-                                StandbyCalendarService.class));
-                    } catch (Throwable t) {
-                        Log.w(TAG, "停止常驻服务失败: " + t);
-                    }
+                    // 切回重启模式：停掉常驻服务，免得它遮住系统的方案 A 图。
+                    // ★ 走统一入口（发「停用」信号 + stopService 兜底）——
+                    //   只调 stopService() 的话，AMS 可能因为还有绑定关系
+                    //   而不销毁服务，悬浮层窗口会一直 isOnScreen=true。
+                    CalendarUpdater.stopStandbyService(getApplicationContext());
                 }
                 updateModeButton(btnMode);
+                // 手动更新按钮的文案也跟着模式变（否则切换后还写着旧模式的说法）
+                btnReboot.setText(StateStore.isNorebootMode(getApplicationContext())
+                        ? "立即执行免重启更新（不重启设备）"
+                        : "立即执行重启更新（会重启设备）");
                 refresh();
             }
         });
@@ -281,8 +286,12 @@ public class StatusActivity extends Activity {
     private void updateModeButton(Button btnMode) {
         boolean noreboot = StateStore.isNorebootMode(this);
         btnMode.setText(noreboot
-                ? "当前：免重启（点击切换为「重启」）"
-                : "当前：重启（点击切换为「免重启」）");
+                ? "当前：免重启（点击切换为「重启」）\n"
+                  + "免重启：每天定时更新，不重启设备。\n"
+                  + "需 App 常驻；被系统清掉后靠闹钟恢复。"
+                : "当前：重启（点击切换为「免重启」）\n"
+                  + "重启：每天定时更新，改写系统资源后重启生效。\n"
+                  + "最稳，App 不常驻也无所谓。");
     }
 
     /**
@@ -326,7 +335,7 @@ public class StatusActivity extends Activity {
         sb.append("上次生成：").append(StateStore.standbyContentDay(this)).append('\n');
         sb.append("今日状态：").append(StateStore.isStandbyContentToday(this) ? "已生成 ✓" : "未生成").append('\n');
         sb.append('\n');
-        sb.append("── 重启更新链（生产路线）──\n");
+        sb.append("── 重启更新链（方案 A）──\n");
         sb.append("上次更新：").append(StateStore.lastUpdateDay(this)).append('\n');
         sb.append("今日状态：").append(StateStore.isUpdatedToday(this) ? "已更新 ✓" : "未更新").append('\n');
         sb.append("连续失败：").append(StateStore.failCount(this)).append(" 次\n");

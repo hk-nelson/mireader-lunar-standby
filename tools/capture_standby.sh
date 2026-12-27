@@ -29,9 +29,20 @@ REC_PID=$!
 
 sleep 4
 echo "==> 熄屏"
-"${ADB[@]}" shell "input keyevent KEYCODE_POWER" >/dev/null 2>&1
+# ★ 用 keyevent 26（KEYCODE_POWER 的数字码），不用 KEYCODE_POWER 名字。
+#   2026-12-27 实测：这台设备上 KEYCODE_POWER 按了没反应
+#   （dumpsys power 的 mWakefulness 仍是 Awake），26 才真的熄屏。
+#   熄屏没生效 → e-ink 不刷新 → screenrecord 录不到新帧
+#   → 抽出来全是熄屏前的亮屏帧（mean≈235）。
+"${ADB[@]}" shell "input keyevent 26" >/dev/null 2>&1
 sleep 3
 "${ADB[@]}" shell "dumpsys power" 2>&1 | tr -d '\r' | grep mWakefulness= || true
+
+# ★ 检查熄屏是否真的生效。没生效的话后面抽出来的全是亮屏帧，白跑一趟。
+WL=$("${ADB[@]}" shell "dumpsys power" 2>&1 | tr -d '\r' | grep -o 'mWakefulness=[A-Za-z]*' | head -1)
+if [ "$WL" != "mWakefulness=Asleep" ]; then
+  echo "!! 警告：熄屏未生效（$WL），抽出来的会是亮屏帧"
+fi
 
 wait $REC_PID 2>/dev/null || true
 

@@ -72,6 +72,16 @@ public class StandbyCalendarService extends Service {
     private static final String TAG = "StandbyCalendar";
     private static final String WAKE_LOCK_TAG = "calendar:standby-holdoff";
 
+    /**
+     * 「停用」信号：切回重启模式时发，让服务主动撤掉悬浮层。
+     *
+     * 2026-12-27 新增。之前只调 stopService()，但 AMS 可能因为
+     * 还有绑定关系而不销毁服务，窗口继续 isOnScreen=true，
+     * 会盖住方案 A 的图。
+     */
+    public static final String ACTION_DISABLE =
+            "com.duokan.calendar.action.DISABLE_STANDBY";
+
     /** 轮询间隔（ms）。isInteractive 是轻量 binder 调用，30ms 足够且不耗电。 */
     private static final long POLL_INTERVAL = 30;
 
@@ -319,6 +329,42 @@ public class StandbyCalendarService extends Service {
 
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
+        // ★ 2026-12-27：收到「停用」信号时【立刻撤掉悬浮层】。
+        //
+        //   场景：从免重启模式切回重启模式。
+        //   此时方案 A 的图由系统自己画，我们的悬浮层必须让位，
+        //   否则它会盖住系统的方案 A 图。
+        //
+        //   为什么不只靠 stopService()：
+        //   stopService 只是请求 AMS 销毁服务，AMS 可能因为还有绑定关系
+        //   而不立刻销毁（开机激活器 bindService 造成的），
+        //   于是窗口继续 isOnScreen=true。
+        //   所以这里显式撤窗口，不等 onDestroy。
+        if (intent != null
+                && ACTION_DISABLE.equals(intent.getAction())) {
+            log("收到停用信号 → 撤掉悬浮层");
+            setOverlayVisible(false);
+            try {
+                if (overlay != null) {
+                    wm.removeViewImmediate(overlay);
+                    overlay = null;
+                    lcvHolder = null;
+                    log("悬浮层窗口已移除");
+                }
+            } catch (Throwable t) {
+                log("移除悬浮层失败: " + t);
+            }
+            try {
+                stopForeground(true);
+            } catch (Throwable ignored) {
+            }
+            try {
+                stopSelf();
+            } catch (Throwable ignored) {
+            }
+            return START_NOT_STICKY;
+        }
+
         // ★ 2026-12-27：收到重载信号时【只重新加载】，不重新生成。
         //   图已经由 NorebootUpdater 写进 standby_bg.png 了，
         //   这里再生成一遍会用「当天」的图把它覆盖掉，

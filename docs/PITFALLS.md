@@ -748,3 +748,73 @@ JVM 的默认时区在进程启动时就固定了。
 
 **另一个坑**：`am force-stop` 会把包置为 `stopped=true`，
 此时普通广播收不到，必须带 `FLAG_INCLUDE_STOPPED_PACKAGES`（`-f 0x20`）。
+
+---
+
+## 30. bindService 不解绑 → stopService 失效 → 悬浮层盖住方案 A 的图
+
+**现象**：从免重启切回重启模式时，日志明明打了「常驻服务已停止」，
+但 `dumpsys activity services` 里 `ServiceRecord` 还在，
+`dumpsys window windows` 里 `CalendarOverlay` 窗口仍 `isOnScreen=true`。
+
+**后果**：我们的悬浮层不撤，会**盖住方案 A 的图**
+（方案 A 的图是系统 `SuspendLogo` 窗口画的）。
+
+**根因**：`BootActivator` 用 `bindService(BIND_AUTO_CREATE)` 兜底，
+但从不 `unbindService`。AMS 认为服务仍有绑定关系，
+`stopService()` 只是「请求」销毁，AMS 不销毁。
+
+**修法（两处都要）**：
+
+```text
+① BootActivator：服务建立后主动 unbindService
+   （绑定只用于确保 AMS 建出 ServiceRecord）
+
+② 新增显式「停用」信号
+   StandbyCalendarService.ACTION_DISABLE
+     → 服务收到后主动撤掉悬浮层 → stopForeground(true) → stopSelf()
+   外层统一入口 CalendarUpdater.stopStandbyService(ctx)
+     → 先发 DISABLE_STANDBY 信号 → 再补一次 stopService 兜底
+```
+
+**不能只靠 `stopService()`，也不等 `onDestroy`** —— 显式撤窗口最可靠。
+
+---
+
+## 31. 抓真实息屏暗帧的三个坑
+
+### 坑 1：熄屏要用 `input keyevent 26`，不能用 `KEYCODE_POWER`
+
+实测这台设备上 `input keyevent KEYCODE_POWER` 按了没反应
+（`dumpsys power` 的 `mWakefulness` 仍是 `Awake`），
+数字码 `26` 才真的熄屏。
+
+**熄屏没生效 → e-ink 不刷新 → screenrecord 录不到新帧
+→ 抽出来全是熄屏前的亮屏帧（mean≈235）。**
+
+脚本里加一句检查，别白跑一趟：
+
+```bash
+WL=$(adb shell "dumpsys power" | grep -o 'mWakefulness=[A-Za-z]*' | head -1)
+[ "$WL" != "mWakefulness=Asleep" ] && echo "!! 熄屏未生效，抽出来的会是亮屏帧"
+```
+
+### 坑 2：e-ink 时序很难命中，必须多次重试
+
+熄屏那一瞬间 e-ink 才产生新帧，之后画面静止、编码器不再输出帧。
+所以要循环「录制 → 熄屏 → 抽帧 → 检查 mean<100」。
+
+正式工具：`tools/grab_dark_frame.py`（自动重试 + 自动挑最暗帧）。
+
+### 坑 3：只能抓到 App 悬浮层模式的暗帧
+
+**方案 A 模式下系统的 `SuspendLogo` 内容不进 screenrecord 的合成输出**，
+反复重试也抓不到（实测 4 次全失败）。
+
+这**不代表方案 A 有问题** —— 方案 A 的真实息屏效果需另行验证：
+
+```text
+framework-res 资源比对 + dumpsys 图层确认 + 用户肉眼验收
+```
+
+抓不到帧是这个 ROM 的合成路径特性，不是故障。

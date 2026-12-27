@@ -274,6 +274,39 @@ public class CalendarUpdater {
     }
 
     /**
+     * 停用免重启链的常驻服务。
+     *
+     * ★ 2026-12-27：切回「重启模式」时必须走这个方法，不能只调 stopService()。
+     *
+     *   问题：开机激活器 BootActivator 会 bindService 服务来保证
+     *   AMS 建出 ServiceRecord。如果不 unbind，AMS 认为还有客户端绑着，
+     *   stopService() 不会销毁服务 → 悬浮层窗口继续 isOnScreen=true
+     *   → 盖住方案 A 的图。
+     *
+     *   现象：日志打了「常驻服务已停止」，
+     *   但 dumpsys 里 ServiceRecord 和 CalendarOverlay 窗口都还在。
+     *
+     *   解法：先发「停用」信号让服务自己撤窗口 + stopSelf，
+     *   再补一次 stopService 兜底。
+     */
+    public static void stopStandbyService(Context ctx) {
+        try {
+            // ① 发停用信号：服务会撤掉悬浮层并 stopSelf
+            Intent d = new Intent(ctx, StandbyCalendarService.class);
+            d.setAction(StandbyCalendarService.ACTION_DISABLE);
+            ctx.startService(d);
+        } catch (Throwable t) {
+            Log.w(TAG, "发停用信号失败: " + t);
+        }
+        try {
+            // ② 兜底：请求 AMS 销毁服务
+            ctx.stopService(new Intent(ctx, StandbyCalendarService.class));
+        } catch (Throwable t) {
+            Log.w(TAG, "stopService 失败: " + t);
+        }
+    }
+
+    /**
      * 同上，但可以带一个 action（例如让服务重新加载图片）。
      */
     public static boolean startStandbyService(Context ctx, String action) {

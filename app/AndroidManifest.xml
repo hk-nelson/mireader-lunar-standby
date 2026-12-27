@@ -118,46 +118,6 @@
             </intent-filter>
         </receiver>
 
-        <!-- 隐藏 API 探测（MoguWallPaper / PowerManager） -->
-        <receiver
-            android:name=".MoguProbeReceiver"
-            android:enabled="true"
-            android:exported="true">
-            <intent-filter>
-                <action android:name="com.duokan.calendar.action.MOGU_PROBE" />
-            </intent-filter>
-        </receiver>
-
-        <!-- LayoutParams 字段探测 -->
-        <receiver
-            android:name=".LPProbeReceiver"
-            android:enabled="true"
-            android:exported="true">
-            <intent-filter>
-                <action android:name="com.duokan.calendar.action.LP_PROBE" />
-            </intent-filter>
-        </receiver>
-
-        <!-- 自定义息屏壁纸官方通道实测 -->
-        <receiver
-            android:name=".CustWallReceiver"
-            android:enabled="true"
-            android:exported="true">
-            <intent-filter>
-                <action android:name="com.duokan.calendar.action.CUST_WALL" />
-            </intent-filter>
-        </receiver>
-
-        <!-- LunarCalendarView index 实测 -->
-        <receiver
-            android:name=".LcvIndexReceiver"
-            android:enabled="true"
-            android:exported="true">
-            <intent-filter>
-                <action android:name="com.duokan.calendar.action.LCV_INDEX" />
-            </intent-filter>
-        </receiver>
-
         <!--
             开机激活器：透明、无标题、不进最近任务。
             用来把进程提到前台，让 AMS 允许后台启动常驻服务。
@@ -173,26 +133,6 @@
                 <action android:name="com.duokan.calendar.action.BOOT_ACTIVATE" />
             </intent-filter>
         </activity>
-
-        <!-- LunarCalendarView 参数矩阵（blackText × charging） -->
-        <receiver
-            android:name=".LcvMatrixReceiver"
-            android:enabled="true"
-            android:exported="true">
-            <intent-filter>
-                <action android:name="com.duokan.calendar.action.LCV_MATRIX" />
-            </intent-filter>
-        </receiver>
-
-        <!-- LunarCalendarView API 面探测 -->
-        <receiver
-            android:name=".LunarProbeReceiver"
-            android:enabled="true"
-            android:exported="true">
-            <intent-filter>
-                <action android:name="com.duokan.calendar.action.LUNAR_PROBE" />
-            </intent-filter>
-        </receiver>
 
         <!-- 状态面板：查看更新状态、手动触发 -->
         <activity

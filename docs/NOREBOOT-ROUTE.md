@@ -1,22 +1,34 @@
-# 免重启路线（NOREBOOT）— 研究记录与实现说明
+# 免重启路线（NOREBOOT）— 正式可选模式
 
 > 记录日期：2026-12-27
-> 状态：**功能已实现并通过真机验收**（开机自启、息屏显示、换图链均实测通过）
-> 定位：方案 A（recovery 重启）的**第二实现路线**，目标是做到「效果与方案 A 一致，但不用重启」。
+> 状态：**已正式列为可选模式**（真实息屏显示、换图、开机自启、每日闹钟、跨天更新全部真机验收通过）
+> 定位：方案 A（recovery 重启）的**第二实现路线**，效果与方案 A 一致但不用重启。
+> 默认模式仍是方案 A（`display_mode = reboot`）。
 
 ---
 
 ## 一、两条路线的分工
 
-| | 方案 A（REBOOT，正式生产） | 免重启（NOREBOOT） |
+| | 方案 A（REBOOT，正式生产 · **默认**） | 免重启（NOREBOOT，正式可选） |
 |---|---|---|
 | 图怎么进系统 | patch `framework-res.apk` 的 14 项资源 | App 自建独立 Surface，加载 PNG |
 | 生效方式 | recovery 安装 → 重启 | App 直接贴图，熄屏即显示 |
-| 每日更新 | 精确闹钟 → recovery → 重启 | 常驻服务跨天自检 → 重新生成 PNG → 重载 |
+| 每日更新 | 精确闹钟 → recovery → 重启 | 精确闹钟 → 生成 PNG → 重载悬浮层 |
 | 开关 | `display_mode = reboot`（**默认**） | `display_mode = noreboot` |
-| 验收状态 | ✅ 用户已确认真实息屏视觉 | ✅ 2026-12-27 实测通过 |
+| 验收状态 | ✅ 用户已确认真实息屏视觉 | ✅ 2026-12-27 真机验收通过 |
 
-两条路线**互斥**，由 App 里的「显示模式」开关切换（`StatusActivity`）。切换到 reboot 时会取消免重启链，切换到 noreboot 时不排每日闹钟。
+两条路线**互斥**，由 App 里的「显示模式」开关切换（`StatusActivity`）。
+
+**两种模式都排每日精确闹钟**（不依赖进程存活）：
+- reboot → 闹钟 → recovery → 重启
+- noreboot → 闹钟 → 生成 PNG → reload 悬浮层 → 不重启
+
+两条链的记账**完全隔离**，互不污染（详见 [`NOREBOOT-CROSSDAY.md`](NOREBOOT-CROSSDAY.md)）：
+
+```text
+reboot 链：   last_update_day / scheduled_run_day
+noreboot 链： standby_content_day
+```
 
 ---
 
@@ -158,12 +170,22 @@ am broadcast -f 0x20 \
   --es mode2 reboot|noreboot \
   -n com.duokan.calendar/.NorebootReceiver
 
-# 启动方式对照实验
+# 只做生成 + patch + 校验，不触发 reboot（刷机前验证 14 项替换成功）
 am broadcast -f 0x20 \
   -a com.duokan.calendar.action.NOREBOOT \
-  --es mode modesvc --es only 1|2|3 \
+  --es mode patchonly \
   -n com.duokan.calendar/.NorebootReceiver
 ```
+
+> ⚠️ **研究期诊断入口已在正式化时清除**。
+> 下面这些 mode 已从代码中删除，不要再尝试：
+> `modesvc`（启动方式对照）、`probe`、`renderZero`、`simA`、`simA2`、
+> `reset`、`ab` / `aboff`、`tc0`、`title:`、`compose`、`match`、
+> `full` / `mogu`（官方动态壁纸路线，ROM 未接线）、`standby`。
+> 对应的 6 个探针 Receiver 和 `LcvProbe` 类也已删除。
+>
+> 保留的运维入口：`mode2` / `gen` / `dumpstate` / `setsched` / `ut` / `patchonly`，
+> 以及显示参数 `cfg` / `sysdecode` / `nodecode` / `rm*`。
 
 ---
 
@@ -249,6 +271,90 @@ BOOT_COMPLETED
 
 ---
 
+## 五之二、模式切换时的 bindService 坑（2026-12-27 正式化时发现）
+
+### 现象
+
+从免重启切回重启模式时：
+
+```text
+日志：常驻服务已停止
+实际：dumpsys 里 ServiceRecord 还在
+      CalendarOverlay 窗口仍 isOnScreen=true
+```
+
+**这会盖住方案 A 的图** —— 方案 A 的图由系统 `SuspendLogo` 窗口绘制，
+我们的悬浮层不撤就会叠在它上面。
+
+### 根因
+
+`BootActivator` 用 `bindService(BIND_AUTO_CREATE)` 做兜底，
+但**从不 `unbindService`**。
+
+AMS 认为服务仍有绑定关系 → `stopService()` 只是「请求」销毁，
+AMS 不销毁 → 窗口继续存在。
+
+### 修法（两处）
+
+1. `BootActivator`：服务建立后主动 `unbindService`
+   （绑定只用于确保 AMS 建出 `ServiceRecord`）
+
+2. 新增显式「停用」信号：
+   ```text
+   StandbyCalendarService.ACTION_DISABLE
+     → 服务收到后主动撤掉悬浮层
+     → stopForeground(true)
+     → stopSelf()
+   ```
+   外层统一入口 `CalendarUpdater.stopStandbyService(ctx)`：
+   ```text
+   先发 DISABLE_STANDBY 信号 → 再补一次 stopService 兜底
+   ```
+
+   不能只靠 `stopService()`，也不等 `onDestroy` —— 显式撤窗口最可靠。
+
+### 回归实测
+
+```text
+切到免重启：服务数=1，CalendarOverlay 窗口存在
+切回重启：  服务数=0，CalendarOverlay 窗口已移除
+            息屏图层恢复为：
+              ImageWallpaper → StatusBar → SuspendLogo
+```
+
+---
+
+## 五之三、真实暗帧抓取工具的坑
+
+`tools/capture_standby.sh` 早期版本有两个问题，正式化时修掉：
+
+1. **熄屏用 `input keyevent 26`（数字码），不用 `KEYCODE_POWER` 名字。**
+   实测这台设备上 `KEYCODE_POWER` 按了没反应（`mWakefulness` 仍是 `Awake`），
+   `26` 才真的熄屏。熄屏没生效 → e-ink 不刷新 → 抓到的全是亮屏帧（mean≈235）。
+
+2. **e-ink 时序很难命中，必须多次重试。**
+   熄屏那一次 e-ink 才产生新帧，之后画面静止、编码器不再输出帧。
+   所以要「录制 → 熄屏 → 抽帧 → 检查 mean<100」循环重试。
+
+正式工具：`tools/grab_dark_frame.py`（自动重试 + 自动挑最暗帧 + 保存代表帧）。
+
+### ⚠️ 抓帧能力有边界
+
+`grab_dark_frame.py` **只能抓到 App 悬浮层模式（免重启路线）的暗帧**。
+
+方案 A 模式下系统的 `SuspendLogo` 内容不进 screenrecord 的合成输出，
+反复重试也抓不到（实测 4 次全部失败）。
+
+**这不代表方案 A 有问题** —— 方案 A 的真实息屏效果需另行验证：
+
+```text
+framework-res 资源比对 + dumpsys 图层确认 + 用户肉眼验收
+```
+
+抓不到帧是这个 ROM 的合成路径特性，不是故障。
+
+---
+
 ## 六、仍待完成 / 已知边界
 
 | 项 | 状态 | 说明 |
@@ -258,6 +364,45 @@ BOOT_COMPLETED
 | 系统壁纸轮换（photo5..8 索引） | ❌ 未复现 | 系统按 `mCurrentWallpaperIndex` 轮换 4 组，App 目前固定 `ANY_PHOTO_RES` |
 | 横屏资源 `photo5_land` / `photo6_land` | ❌ 未覆盖 | 不在 14 项范围内 |
 | `LunarCalendarView` 完整方法体 | ❌ 无法反编译 | `/tmp/fwdex/classes1.dex` 有 DEX 校验问题 |
+| 系统低内存回收前台服务 | ⏳ 未测到真实样本 | shell 无权杀 system uid 进程；`force-stop` 路径已验证可恢复 |
+
+---
+
+## 六之二、正式化验收记录（2026-12-27）
+
+免重启列为可选模式前，跑了一遍完整双模式回归：
+
+```text
+【免重启模式】
+  切模式         → 服务数=1，悬浮层窗口存在
+  真实息屏暗帧   → mean=26.64
+                   视觉：27 号 / 高亮 27 / 冬月十九
+  每日闹钟到点   → 15:33:00 UpdateReceiver 触发
+                   → 生成图 → reload 成功
+                   → 次日闹钟自动重排
+                   → uptime 未归零（确认没有重启）
+
+【模式切换】
+  切回 reboot    → 服务数=0，CalendarOverlay 窗口已移除
+                   息屏图层恢复 ImageWallpaper → StatusBar → SuspendLogo
+
+【方案 A 回归】
+  reboot 闹钟到点 → recovery 安装 → 设备真实重启（uptime 归零）
+                   → framework-res md5 与基线一致
+                     eb1c43834382cf23d07760feda7d0f15
+                   → 次日闹钟在位
+                   → 免重启服务未启动
+```
+
+设备交付状态：
+
+```text
+display_mode      = reboot（默认）
+update_time       = 6:20
+scheduled_run_day = (none)
+standby_day       = 2026-12-27
+时区              = Asia/Shanghai
+```
 
 ---
 
@@ -269,4 +414,5 @@ BOOT_COMPLETED
 **免重启链的价值**：不重启、当天可换图、调试方便。
 适合需要临时试验不同息屏图、或不接受每天重启一次的场景。
 
-正式使用默认走方案 A（`display_mode` 默认 `reboot`）。
+两种模式都已是**正式可用**状态，默认走方案 A（`display_mode` 默认 `reboot`）。
+用户可在 App 的「显示模式」里自行切换。

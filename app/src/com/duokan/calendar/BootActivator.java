@@ -44,6 +44,23 @@ public class BootActivator extends Activity {
 
     private boolean done = false;
 
+    /**
+     * ★ 绑定句柄。
+     *
+     * 2026-12-27 修：之前 bindService 之后从不 unbindService，
+     * 导致后面切回「重启模式」时 stopService() 无效 ——
+     * AMS 认为还有客户端绑着这个服务，不销毁它，
+     * 于是悬浮层窗口一直 isOnScreen=true，会盖住方案 A 的图。
+     *
+     * 现象：日志明明打了「常驻服务已停止」，
+     * 但 dumpsys 里 ServiceRecord 和 CalendarOverlay 窗口都还在。
+     *
+     * 修法：finish 前 unbindService，绑定只用来「确保 AMS 建出 ServiceRecord」，
+     * 服务起来之后就不再需要绑定关系。
+     */
+    private android.content.ServiceConnection conn;
+    private boolean bound;
+
     @Override
     protected void onCreate(Bundle b) {
         super.onCreate(b);
@@ -74,7 +91,7 @@ public class BootActivator extends Activity {
 
             try {
                 Intent si = new Intent(app, StandbyCalendarService.class);
-                android.content.ServiceConnection sc = new android.content.ServiceConnection() {
+                conn = new android.content.ServiceConnection() {
                     @Override
                     public void onServiceConnected(ComponentName name, IBinder b) {
                         Log.i(TAG, "bindService 已连接 " + name);
@@ -85,7 +102,7 @@ public class BootActivator extends Activity {
                         Log.i(TAG, "bindService 断开 " + name);
                     }
                 };
-                boolean bound = app.bindService(si, sc, Context.BIND_AUTO_CREATE);
+                bound = app.bindService(si, conn, Context.BIND_AUTO_CREATE);
                 Log.i(TAG, "bindService 返回 " + bound);
             } catch (Throwable t) {
                 Log.e(TAG, "bindService 失败", t);
@@ -97,6 +114,19 @@ public class BootActivator extends Activity {
                     .postDelayed(new Runnable() {
                         @Override
                         public void run() {
+                            // ★ 先解绑：绑定只是为了保证 AMS 建出 ServiceRecord。
+                            //   不解绑的话，之后切回「重启模式」时 stopService() 会失效
+                            //   （AMS 认为还有客户端绑着），悬浮层会一直挂在屏幕上
+                            //   盖住方案 A 的图。
+                            try {
+                                if (bound) {
+                                    getApplicationContext().unbindService(conn);
+                                    bound = false;
+                                    Log.i(TAG, "bindService 已解绑");
+                                }
+                            } catch (Throwable t) {
+                                Log.w(TAG, "unbindService 失败: " + t);
+                            }
                             try {
                                 finish();
                                 Log.i(TAG, "开机激活完成，已退到后台");
