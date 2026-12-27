@@ -14,13 +14,21 @@
 ```text
 每天定时  AlarmManager 精确触发（默认 05:33，可改）
   → App 自己生成当天农历 PNG（1404×1872）
-  → App 自己改写 /system/framework/framework-res.apk 里的 photo5..8
+  → App 自己改写 /system/framework/framework-res.apk 里的 14 个息屏资源
+     （photo5..8 + photo5/6_charging + lunar_calendar_view_top_bg_1..4 及其 charging 变体）
   → App 拷一份预制 OTA 包到 /cache/recovery/
   → App 自己 reboot recovery
   → recovery 自动安装 → 自动重启回 Android（约 90 秒）
 ```
 
 手机/平板上装一个 App 就完事了，之后再也不用碰电脑。
+
+> **为什么是 14 个而不是 4 个？**
+> 系统的息屏画面实际由「两层全屏图 + 日期层」组成：
+> `photo5..8`（ImageView）与 `lunar_calendar_view_top_bg_*`（容器 background）
+> 都会出现，充电时还会切到 `_charging` 变体。
+> 只改 4 个会漏掉另一半，息屏时有时会露出原厂米白底图。
+> 详见 [`docs/SOLUTION-A-RESOURCE-COVERAGE.md`](docs/SOLUTION-A-RESOURCE-COVERAGE.md)。
 
 ---
 

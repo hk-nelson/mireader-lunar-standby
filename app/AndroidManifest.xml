@@ -83,6 +83,16 @@
             </intent-filter>
         </receiver>
 
+        <!-- 免重启息屏壁纸试验入口（2026-12-27） -->
+        <receiver
+            android:name=".NorebootReceiver"
+            android:enabled="true"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="com.duokan.calendar.action.NOREBOOT" />
+            </intent-filter>
+        </receiver>
+
         <!-- 状态面板：查看更新状态、手动触发 -->
         <activity
             android:name=".StatusActivity"

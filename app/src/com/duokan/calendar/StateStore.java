@@ -86,6 +86,23 @@ public class StateStore {
         return sp.getString(KEY_STANDBY_DAY, "(none)");
     }
 
+    /** 清除「悬浮层内容对应自然日」标记（强制下次重新生成） */
+    public static void clearStandbyContentDay(Context ctx) {
+        SharedPreferences sp = ctx.getSharedPreferences(PREF, Context.MODE_PRIVATE);
+        sp.edit().remove(KEY_STANDBY_DAY).apply();
+    }
+
+    /** A/B 实验开关：不替换背景，用系统 photo5 资源原样显示 */
+    public static void setAbNoBg(Context ctx, boolean on) {
+        SharedPreferences sp = ctx.getSharedPreferences(PREF, Context.MODE_PRIVATE);
+        sp.edit().putBoolean("ab_no_bg", on).apply();
+    }
+
+    public static boolean isAbNoBg(Context ctx) {
+        SharedPreferences sp = ctx.getSharedPreferences(PREF, Context.MODE_PRIVATE);
+        return sp.getBoolean("ab_no_bg", false);
+    }
+
     // ---------------- 失败计数 / 冷却 ----------------
 
     /** 记录一次尝试（无论成败），返回失败次数。 */

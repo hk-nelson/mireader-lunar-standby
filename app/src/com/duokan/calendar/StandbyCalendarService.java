@@ -94,6 +94,8 @@ public class StandbyCalendarService extends Service {
 
     private FrameLayout overlay;
     private ImageView image;
+    /** 承载系统原生日期层的 View（背景可运行期替换） */
+    private LunarStandbyView lcvHolder;
 
     /** 悬浮层当前是否可见 */
     private boolean overlayVisible = false;
@@ -219,17 +221,69 @@ public class StandbyCalendarService extends Service {
      */
     private void primeContent() {
         try {
-            if (StateStore.isStandbyContentToday(this)) {
-                log("今日内容已就绪");
-            } else {
-                Bitmap bmp = DarkCalendarBuilder.build(this);
-                image.setImageBitmap(bmp);
-                StateStore.markStandbyContentDay(this);
-                log("今日内容已预生成");
+            // ★ 总是重建 Bitmap：
+            //   SharedPreferences 里的「今日已生成」标记只说明当天生成过，
+            //   但 Bitmap 是内存态 —— 进程重启后就没了，背景会退回系统默认 photo5。
+            final java.io.File png = buildPngFile();
+            if (!png.exists()) {
+                log("PNG 生成失败");
+                return;
             }
+            if (!StateStore.isStandbyContentToday(this)) {
+                StateStore.markStandbyContentDay(this);
+            }
+            log("今日内容已生成 " + png.getAbsolutePath()
+                    + " " + png.length() + " bytes");
+            // ★ View 只能在创建它的线程上操作：
+            //   setImageBitmap 从后台线程调用会抛
+            //   ViewRootImpl$CalledFromWrongThreadException
+            final String path = png.getAbsolutePath();
+            h.post(new Runnable() {
+                @Override
+                public void run() {
+                    // ★ A/B 实验开关：不替换背景，用系统 photo5 资源原样显示，
+                    //   用于隔离「drawable 差异」与「窗口/合成层差异」。
+                    if (StateStore.isAbNoBg(StandbyCalendarService.this)) {
+                        Log.i(TAG, "AB 模式：保留系统 photo5 背景");
+                        return;
+                    }
+                    // ★ 走 decodeFile 路径，与系统渲染 framework 资源一致。
+                    //   实测：Canvas 直画的 Bitmap 少一半中间灰，e-ink 上偏淡。
+                    setBackgroundFromFile(path);
+                }
+            });
             primed = true;
         } catch (Throwable t) {
             log("预生成失败: " + t);
+        }
+    }
+
+    /** 生成当天的日历 PNG 文件（供 decodeFile 加载） */
+    private java.io.File buildPngFile() throws Exception {
+        Bitmap bmp = DarkCalendarBuilder.build(this);
+        java.io.File dir = getExternalFilesDir(null);
+        if (dir == null) dir = getFilesDir();
+        if (!dir.exists()) dir.mkdirs();
+        java.io.File f = new java.io.File(dir, "standby_bg.png");
+        java.io.FileOutputStream fos = new java.io.FileOutputStream(f);
+        bmp.compress(Bitmap.CompressFormat.PNG, 100, fos);
+        fos.close();
+        return f;
+    }
+
+    /** 把运行期生成的日历图设为息屏背景（日期层由系统画） */
+    private void setBackground(Bitmap bmp) {
+        if (lcvHolder != null) {
+            lcvHolder.setBackground(bmp);
+        } else if (image != null) {
+            image.setImageBitmap(bmp);
+        }
+    }
+
+    /** 同上，但走 PNG 文件解码路径（与系统渲染 framework 资源一致） */
+    private void setBackgroundFromFile(String path) {
+        if (lcvHolder != null) {
+            lcvHolder.setBackgroundFromFile(path);
         }
     }
 
@@ -253,15 +307,23 @@ public class StandbyCalendarService extends Service {
 
     private void buildOverlay() {
         try {
+            // ★ 窗口 flags 必须与系统 SuspendLogo 窗口一致（实测 0x1010518）：
+            //   FLAG_NOT_FOCUSABLE | FLAG_NOT_TOUCHABLE | FLAG_LAYOUT_NO_LIMITS
+            //   **不要加 FLAG_HARDWARE_ACCELERATED**
+            //
+            //   原因（2026-12-27 实测，同一张源图）：
+            //     系统渲染（软件路径）  中间灰(32-64) 像素 = 41730
+            //     我们的渲染（GPU 路径）中间灰(32-64) 像素 = 20302
+            //   GPU 纹理上传路径少了色彩空间转换，笔画边缘的中间灰被压掉，
+            //   农历小字和日期格子在 e-ink 上就"淡"得几乎看不见。
             WindowManager.LayoutParams lp = new WindowManager.LayoutParams(
                     WindowManager.LayoutParams.MATCH_PARENT,
                     WindowManager.LayoutParams.MATCH_PARENT,
-                    2010,                                 // TYPE_SYSTEM_ERROR → baseLayer 261000
+                    2010,                                 // TYPE_SYSTEM_ERROR，baseLayer 261000
                     WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
                             | WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
                             | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
-                            | WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS
-                            | WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED,
+                            | WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
                     PixelFormat.RGBX_8888);
             lp.dimAmount = 0f;
             lp.systemUiVisibility = 0x706;
@@ -271,17 +333,26 @@ public class StandbyCalendarService extends Service {
             tf.setAccessible(true);
             tf.set(lp, "SuspendLogo");
 
+            // ★ 内容改用系统原生 LunarCalendarView（2026-12-27）：
+            //   背景 = 我们运行期生成的图
+            //   日期层 = 系统 TextView 绘制（字体/灰度/位置与重启方案同源）
+            //   旧实现只放一张 ImageView，导致：
+            //     · 整体半透明透出原厂底图
+            //     · 左上角系统日期被盖掉
+            LunarStandbyView lsv = new LunarStandbyView(this, null, true);
+            View lcvRoot = lsv.getRoot();
+
             FrameLayout fr = new FrameLayout(this);
-            image = new ImageView(this);
-            image.setScaleType(android.widget.ImageView.ScaleType.FIT_CENTER);
-            image.setImageBitmap(DarkCalendarBuilder.build(this));
-            fr.addView(image, new FrameLayout.LayoutParams(1404, 1872));
+            fr.addView(lcvRoot, new FrameLayout.LayoutParams(
+                    WindowManager.LayoutParams.MATCH_PARENT,
+                    WindowManager.LayoutParams.MATCH_PARENT));
             fr.setSystemUiVisibility(0x706);
 
             wm.addView(fr, lp);
             overlay = fr;
+            lcvHolder = lsv;
             setOverlayVisible(false);
-            log("悬浮层已建立（type=2010, title=SuspendLogo, 默认隐藏）");
+            log("悬浮层已建立（type=2010, title=SuspendLogo, 系统原生日期层）");
         } catch (Throwable t) {
             log("建层失败: " + t);
         }

@@ -35,13 +35,60 @@ public class RecoveryUpdater {
     /** OTA 包里的替换目标文件名 */
     private static final String OTA_ENTRY = "new_fr.apk";
 
-    /** framework-res 里要替换的四个条目 */
+    /**
+     * framework-res 里要替换的资源条目。
+     *
+     * ★ 2026-12-27 扩展（原因见 RESEARCH-NOREBOOT.md 与本文件下方说明）：
+     *
+     * 系统的息屏图层结构（运行时反射 dump 实证）：
+     *   LunarCalendarView
+     *     └── RelativeLayout
+     *           ├── [background] lunar_calendar_view_top_bg_N（1404x1872 整屏米白图）
+     *           ├── ImageView    ← photo5/6/7（我们改写的黑底日历图）
+     *           ├── TextView '27'            90px
+     *           └── TextView '2026 年 12 月'  45px
+     *
+     * showSuspendLogo 用 mCurrentWallpaperIndex % 4 选图，且每次熄屏 index+1：
+     *   case 1 → photo5   case 2 → photo6   case 3 → photo7
+     *   case 0 → resId = 0  ← ★ ImageView 无图，只剩米白 top_bg background
+     * 所以每熄屏 4 次就有 1 次显示原厂米白图（用户实测确认）。
+     *
+     * 另外 charging=true 时系统会改用 *_charging 变体，
+     * 而 charging=true 时系统日期文字颜色是 ffaaaaaa（中灰）而非 ffffffff。
+     *
+     * 修复（方案 A，用户确认）：
+     *   把 top_bg_1..4 及其 _charging 变体、photo5/6_charging 一并写成我们的日历图。
+     *   top_bg 与 photo5..8 内容完全相同 → 两层像素一致 → 视觉上等同一张图，无重影；
+     *   而 resId=0 那一次也就不再露米白底。
+     */
     private static final String[] TARGETS = {
             "res/drawable-sw748dp-hdpi-v13/photo5.png",
             "res/drawable-sw748dp-hdpi-v13/photo6.png",
             "res/drawable-sw748dp-hdpi-v13/photo7.png",
             "res/drawable-sw748dp-hdpi-v13/photo8.png",
     };
+
+    /** 需要一并写成日历图的 charging / top_bg 变体（方案 A） */
+    private static final String[] EXTRA_TARGETS = {
+            "res/drawable-sw748dp-hdpi-v13/photo5_charging.png",
+            "res/drawable-sw748dp-hdpi-v13/photo6_charging.png",
+            "res/drawable-sw748dp-hdpi-v13/lunar_calendar_view_top_bg_1.png",
+            "res/drawable-sw748dp-hdpi-v13/lunar_calendar_view_top_bg_1_charging.png",
+            "res/drawable-sw748dp-hdpi-v13/lunar_calendar_view_top_bg_2.png",
+            "res/drawable-sw748dp-hdpi-v13/lunar_calendar_view_top_bg_2_charging.png",
+            "res/drawable-sw748dp-hdpi-v13/lunar_calendar_view_top_bg_3.png",
+            "res/drawable-sw748dp-hdpi-v13/lunar_calendar_view_top_bg_3_charging.png",
+            "res/drawable-sw748dp-hdpi-v13/lunar_calendar_view_top_bg_4.png",
+            "res/drawable-sw748dp-hdpi-v13/lunar_calendar_view_top_bg_4_charging.png",
+    };
+
+    /** 全部要替换的条目 */
+    private static String[] allTargets() {
+        String[] all = new String[TARGETS.length + EXTRA_TARGETS.length];
+        System.arraycopy(TARGETS, 0, all, 0, TARGETS.length);
+        System.arraycopy(EXTRA_TARGETS, 0, all, TARGETS.length, EXTRA_TARGETS.length);
+        return all;
+    }
 
     private static final String FRAMEWORK_RES = "/system/framework/framework-res.apk";
     /** App 只能写 /cache/recovery 及其子目录（/cache/mib 是 root 建的，不可写） */
@@ -76,7 +123,8 @@ public class RecoveryUpdater {
 
             r.step = "patch";
             Map<String, File> rep = new HashMap<String, File>();
-            for (String t : TARGETS) {
+            String[] all = allTargets();
+            for (String t : all) {
                 rep.put(t, png);
             }
             File out = new File(CACHE_MIB, "new_fr.apk");
@@ -105,12 +153,13 @@ public class RecoveryUpdater {
         }
     }
 
-    /** 校验输出 APK：4 个目标条目存在且是当天 PNG，且 arsc 未丢。 */
+    /** 校验输出 APK：所有目标条目存在且是当天 PNG，且 arsc 未丢。 */
     private static String verify(File apk) throws Exception {
         java.util.zip.ZipFile zf = new java.util.zip.ZipFile(apk);
         StringBuilder sb = new StringBuilder();
         boolean arsc = false;
         int found = 0;
+        String[] all = allTargets();
         java.util.Enumeration<? extends java.util.zip.ZipEntry> en = zf.entries();
         while (en.hasMoreElements()) {
             java.util.zip.ZipEntry e = en.nextElement();
@@ -118,7 +167,7 @@ public class RecoveryUpdater {
                 arsc = true;
                 sb.append("arsc=").append(e.getSize()).append(' ');
             }
-            for (String t : TARGETS) {
+            for (String t : all) {
                 if (e.getName().equals(t)) {
                     found++;
                     sb.append(t.substring(t.lastIndexOf('/') + 1)).append('=').append(e.getSize()).append(' ');
@@ -127,7 +176,7 @@ public class RecoveryUpdater {
         }
         zf.close();
         if (!arsc) return "NO_ARSC";
-        if (found != 4) return "MISSING_" + found;
+        if (found != all.length) return "MISSING_" + found + "/" + all.length;
         return "VERIFIED " + sb;
     }
 
