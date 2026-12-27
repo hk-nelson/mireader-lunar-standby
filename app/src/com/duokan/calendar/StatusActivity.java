@@ -174,6 +174,15 @@ public class StatusActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
+        // ★ 补排每日闹钟（2026-12-27）。
+        //   闹钟在 App 进程被 force-stop / 被系统杀时会一并被取消，
+        //   且不会自动恢复 —— 结果就是「昨天还在自动更新，今天不更新了」。
+        //   这里在每次打开界面时幂等补排一次（同一个 PendingIntent，重复排只是覆盖）。
+        try {
+            CalendarUpdater.scheduleDaily(this);
+        } catch (Throwable t) {
+            android.util.Log.w("StatusActivity", "补排每日闹钟失败", t);
+        }
         refresh();
     }
 
