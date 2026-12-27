@@ -1,6 +1,9 @@
 package com.duokan.calendar;
 
 import android.content.Context;
+import android.content.Intent;
+import android.content.IntentFilter;
+import android.os.BatteryManager;
 import android.graphics.BitmapFactory;
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
@@ -65,6 +68,32 @@ public class LunarStandbyView {
     /** photo5 = 0x01080614：随便给一个真实 framework 资源 ID，让系统把 ImageView 建好。 */
     public static final int ANY_PHOTO_RES = 0x01080614;
 
+    /**
+     * ★ 系统 LunarCalendarView 构造器真实语义（2026-12-27 实测，LcvMatrixReceiver）。
+     *
+     *   签名：LunarCalendarView(Context, boolean p2, int resId, boolean p4)
+     *
+     *   实测矩阵（设备当时在 USB 充电，status=4）：
+     *
+     *     p2     p4     blackTextView  mCharging   TextView 文字色
+     *     false  false  false          false       ffffffff (255)
+     *     false  true   true           false       ffaaaaaa (170)  ← 系统方案 A 用这个
+     *     true   false  false          true        ffffffff (255)
+     *     true   true   true           true        ffaaaaaa (170)
+     *
+     *   结论：
+     *     p2  → 内部字段 mCharging
+     *     p4  → 内部字段 blackTextView，且【文字颜色只由 p4 决定】
+     *
+     *   ★ 系统真实息屏帧的日期区 max=173 ≈ 170（0xAA），
+     *     所以系统 showSuspendLogo 传的是 p4=true。
+     *     我们原来硬编码 p4=false → 文字是纯白 255 → 日期区明显偏亮。
+     *
+     *   注意：这个 ROM 的 p4 名字叫 blackTextView，但 true 反而更暗（170 < 255），
+     *   别被名字误导，以实测为准。
+     */
+    public static final boolean SYSTEM_TEXT_DIM = true;
+
     private final Context ctx;
     private final View root;
     private final ImageView bg;
@@ -78,6 +107,12 @@ public class LunarStandbyView {
     public LunarStandbyView(Context ctx, Bitmap calendar, boolean blackText) {
         this.ctx = ctx;
 
+        // ★ 充电态（2026-12-27 实测）
+        //   系统的 mCharging 参数来自 BatteryManagerInternal.isPowered()，
+        //   决定用 photo5 还是 photo5_charging 等资源。
+        //   我们跟随系统当前状态，保证免重启与方案 A 用同一套资源。
+        final boolean charging = isCharging(ctx);
+
         Class<?> cls;
         try {
             cls = Class.forName("android.widget.LunarCalendarView");
@@ -87,9 +122,13 @@ public class LunarStandbyView {
 
         View lcv;
         try {
-            // (Context, boolean blackText, int resId, boolean charging)
+            // (Context, boolean p2=mCharging, int resId, boolean p4=blackTextView)
+            //   ★ p4 必须传 true：系统真实息屏帧日期区 max=173 ≈ 170 (0xAA)，
+            //     传 false 会得到纯白 255，日期区明显偏亮（实测差异 0.578%）。
             Constructor<?> ctor = cls.getConstructor(Context.class, boolean.class, int.class, boolean.class);
-            lcv = (View) ctor.newInstance(ctx, blackText, ANY_PHOTO_RES, false);
+            lcv = (View) ctor.newInstance(ctx, charging, ANY_PHOTO_RES, SYSTEM_TEXT_DIM);
+            Log.i(TAG, "LunarCalendarView: charging=" + charging
+                    + " blackTextView=" + SYSTEM_TEXT_DIM);
         } catch (Throwable t) {
             throw new RuntimeException("construct LunarCalendarView failed", t);
         }
@@ -140,6 +179,27 @@ public class LunarStandbyView {
         wrap.addView(lcv, wlp);
 
         root = wrap;
+    }
+
+    /**
+     * 当前是否处于充电/通电状态。
+     *
+     * 系统的判断是 BatteryManagerInternal.isPowered()（插着 USB 或 AC 即算），
+     * 我们用 BatteryManager 的 EXTRA_PLUGGED 复现同一语义。
+     */
+    public static boolean isCharging(Context ctx) {
+        try {
+            Intent bi = ctx.registerReceiver(null,
+                    new IntentFilter(Intent.ACTION_BATTERY_CHANGED));
+            if (bi == null) return false;
+            int status = bi.getIntExtra(BatteryManager.EXTRA_STATUS, -1);
+            int plugged = bi.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0);
+            return plugged != 0
+                    || status == BatteryManager.BATTERY_STATUS_CHARGING
+                    || status == BatteryManager.BATTERY_STATUS_FULL;
+        } catch (Throwable t) {
+            return false;
+        }
     }
 
     private ImageView findImageView(View v) {

@@ -11,7 +11,7 @@ set -uo pipefail
 
 PREFIX="${1:?用法: capture_standby.sh <输出前缀> [等待秒]}"
 WAIT="${2:-4}"
-SER="${MIREADER_SER:-$(adb devices | awk '$2=="device"{print $1; exit}')}"
+SER="29488/00002542"
 ADB=(adb -s "$SER")
 OUTDIR="$(dirname "$PREFIX")"
 mkdir -p "$OUTDIR"

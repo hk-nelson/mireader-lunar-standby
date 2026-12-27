@@ -604,3 +604,74 @@ adb shell am start -n com.duokan.calendar/.StatusActivity
 ```
 
 （`am start` 本身能成功，因为它是显式启动组件，属于「解除 stopped」的操作。）
+
+---
+
+## 25. 开机后 AMS 拒绝后台启动 Service（system uid 也一样）
+
+**症状**：开机后免重启链不生效，日志只有
+
+```text
+BootReceiver: 常驻服务已请求拉起
+BootReceiver: ★ 警告：startForegroundService 后服务仍未出现在运行列表
+```
+
+调用本身没报错（`startForegroundServiceAsUser` 返回 true），
+但 AMS 根本没建 ServiceRecord。
+
+**原因**：Android 8.0 起的**后台执行限制** ——
+App 没有前台 Activity 时，AMS 不允许它在后台启动 Service。
+**system uid（`android.uid.system`）在这个 ROM 上没有豁免**（实测确认）。
+
+实测对照（同一进程、同一调用方式）：
+
+| 场景 | 结果 |
+|---|---|
+| 开机进程 + 只发广播 | ❌ 服务起不来 |
+| 开机进程 + 先起一个 Activity 再发广播 | ✅ 服务正常起来 |
+| force-stop 后 + 只发广播 | ✅ 服务正常起来 |
+
+**已排除的原因**（都试过，现象不变）：
+
+- `startForegroundServiceAsUser` 调用方式写错
+- `android:persistent="true"` 属性
+- application 级 `android:directBootAware="true"`
+- 窗口 flag / refreshMode / type 等显示参数（这些只影响内容，不影响服务能否创建）
+
+**解法**：用透明 Activity 把进程提到前台，见 `BootActivator`。
+
+**关键细节**：
+
+1. **必须在 `onResume` 里启动服务，不能在 `onCreate` 里。**
+   `onCreate` 时 Activity 已被 AMS 创建但还没被标记为 resumed/前台，
+   `startForegroundServiceAsUser` 依然起不来。
+2. **只在 `BOOT_COMPLETED` 时拉服务，不在 `LOCKED_BOOT_COMPLETED` 时拉。**
+   direct boot 阶段不能启动 Activity，激活路径走不通。
+3. `bindService(BIND_AUTO_CREATE)` 作为兜底 —— AMS 侧一定会创建 Service。
+4. `BootReceiver` 里 `startActivity` 会打
+   `ContextImpl: Calling a method in the system process without a qualified user`
+   警告 —— **不影响功能**，实测服务正常起来。
+
+详细过程见 [`NOREBOOT-ROUTE.md`](NOREBOOT-ROUTE.md) 第五节。
+
+---
+
+## 26. reload 信号把刚生成的新图覆盖掉了
+
+**症状**：用 `--es gen 2026-12-28` 换图后，息屏画面还是当天的图。
+
+**原因**：`NorebootUpdater` 已经把新图写进 `standby_bg.png` 并发出 reload 信号，
+但 `StandbyCalendarService` 收到 reload 后会调 `primeContent()` 重新生成「当天」的图，
+**把刚写好的新图覆盖掉**。
+
+**修法**：生成和加载拆开。
+
+```text
+primeContent()  = 生成（可能覆盖）+ 加载
+loadContent()   = 只加载已有文件
+```
+
+reload 路径只调 `loadContent()`。
+
+**验证**：换 12-28 图后，12-28 源图 vs 息屏帧差异 4.282%，
+12-27 源图 vs 息屏帧差异 6.023% → 换图生效。

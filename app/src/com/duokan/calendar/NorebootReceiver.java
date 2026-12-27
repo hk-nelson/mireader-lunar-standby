@@ -229,6 +229,151 @@ public class NorebootReceiver extends BroadcastReceiver {
                 return;
             }
 
+            // ★ 免重启换图（指定日期，验证「App 换图 → 息屏显示跟着变」）
+            //   adb 入口：
+            //     am broadcast -f 0x20 \
+            //       -a com.duokan.calendar.action.NOREBOOT \
+            //       --es gen 2026-12-28 \
+            //       -n com.duokan.calendar/.NorebootReceiver
+            if (intent.hasExtra("gen")) {
+                try {
+                    String s = intent.getStringExtra("gen");
+                    String[] p = s.split("-");
+                    int y = Integer.parseInt(p[0].trim());
+                    int m = Integer.parseInt(p[1].trim());
+                    int d = Integer.parseInt(p[2].trim());
+                    boolean ok = NorebootUpdater.run(app, true, y, m, d);
+                    Log.i(TAG, "免重启换图 " + s + " → " + ok);
+                } catch (Throwable t) {
+                    Log.e(TAG, "gen 失败: " + t);
+                }
+                return;
+            }
+
+            // ★ 启动方式对照实验（研究用）
+            //   逐个尝试各种启动 API，把每种方式的成败打出来，
+            //   用来定位「服务拉不起来」的真正原因。
+            if ("modesvc".equals(mode)) {
+                final android.app.ActivityManager am =
+                        (android.app.ActivityManager) app.getSystemService(Context.ACTIVITY_SERVICE);
+                final Intent si = new Intent(app, StandbyCalendarService.class);
+
+                // ★ 这个 SDK stub 里 UserHandle 没有公开的 of(int)，
+                //   全部走反射拿。
+                Object user0 = null;
+                try {
+                    java.lang.reflect.Method of =
+                            Class.forName("android.os.UserHandle")
+                                    .getDeclaredMethod("of", int.class);
+                    of.setAccessible(true);
+                    user0 = of.invoke(null, Integer.valueOf(0));
+                } catch (Throwable t) {
+                    Log.i(TAG, "modesvc 拿 UserHandle 失败: " + t);
+                }
+                Log.i(TAG, "modesvc UserHandle(0) = " + user0);
+
+                // ★ only 用于隔离验证：--es only=3 只测 startForegroundServiceAsUser；
+                //   --es only=2 只测普通 startForegroundService。
+                final String only = intent.getStringExtra("only");
+
+                // 方式 1：普通 startService
+                if (!"3".equals(only) && !"2".equals(only)) {
+                    try {
+                        app.startService(si);
+                        Log.i(TAG, "modesvc[1] startService 提交成功");
+                    } catch (Throwable t) {
+                        Log.i(TAG, "modesvc[1] startService 失败: " + t);
+                    }
+                } else {
+                    Log.i(TAG, "modesvc 跳过方式1（only=" + only + "）");
+                }
+
+                // 方式 2：startForegroundService（普通）
+                if (!"3".equals(only)) {
+                    try {
+                        app.startForegroundService(si);
+                        Log.i(TAG, "modesvc[2] startForegroundService 提交成功");
+                    } catch (Throwable t) {
+                        Log.i(TAG, "modesvc[2] startForegroundService 失败: " + t);
+                    }
+                } else {
+                    Log.i(TAG, "modesvc 跳过方式2（only=3）");
+                }
+
+                // 方式 3：Context.startForegroundServiceAsUser(UserHandle)
+                if (user0 != null) {
+                    try {
+                        java.lang.reflect.Method m = Class.forName("android.content.Context")
+                                .getDeclaredMethod("startForegroundServiceAsUser",
+                                        Intent.class, Class.forName("android.os.UserHandle"));
+                        m.setAccessible(true);
+                        m.invoke(app, si, user0);
+                        Log.i(TAG, "modesvc[3] startForegroundServiceAsUser 提交成功");
+                    } catch (Throwable t) {
+                        Log.i(TAG, "modesvc[3] 失败: " + t);
+                    }
+                }
+
+                // 方式 4：ActivityManager.startForegroundServiceWithListener（隐藏 API）
+                try {
+                    java.lang.reflect.Method m = null;
+                    for (java.lang.reflect.Method mm : am.getClass().getDeclaredMethods()) {
+                        if (mm.getName().startsWith("startForegroundServiceWithListener")
+                                && mm.getParameterTypes().length == 4) {
+                            m = mm;
+                            break;
+                        }
+                    }
+                    if (m == null) {
+                        Log.i(TAG, "modesvc[4] 找不到 startForegroundServiceWithListener");
+                    } else {
+                        m.setAccessible(true);
+                        java.lang.reflect.Constructor<?>[] cs = m.getParameterTypes()[2].getConstructors();
+                        Object ath = null;
+                        for (java.lang.reflect.Constructor<?> c : cs) {
+                            if (c.getParameterTypes().length == 0) {
+                                c.setAccessible(true);
+                                ath = c.newInstance();
+                                break;
+                            }
+                        }
+                        m.invoke(am, si, user0, ath, Integer.valueOf(0));
+                        Log.i(TAG, "modesvc[4] AM.startForegroundServiceWithListener 提交成功");
+                    }
+                } catch (Throwable t) {
+                    Log.i(TAG, "modesvc[4] 失败: " + t);
+                }
+
+                // 5 秒后回报服务是否真在跑
+                new android.os.Handler(android.os.Looper.getMainLooper())
+                        .postDelayed(new Runnable() {
+                    @Override
+                    public void run() {
+                        try {
+                            java.util.List<android.app.ActivityManager.RunningServiceInfo> l =
+                                    am.getRunningServices(200);
+                            boolean ok = false;
+                            if (l != null) {
+                                for (android.app.ActivityManager.RunningServiceInfo si : l) {
+                                    if (si.service != null && si.service.getPackageName()
+                                            .equals(app.getPackageName())) {
+                                        ok = true;
+                                        Log.i(TAG, "modesvc 结果：服务在跑 "
+                                                + si.service.getClassName()
+                                                + " foreground=" + si.foreground);
+                                        break;
+                                    }
+                                }
+                            }
+                            if (!ok) Log.i(TAG, "modesvc 结果：服务仍不在运行列表");
+                        } catch (Throwable t) {
+                            Log.i(TAG, "modesvc 查询失败: " + t);
+                        }
+                    }
+                }, 5000);
+                return;
+            }
+
             // ★ 设定「定时任务完成日」标记（测试用）
             //   --es setsched 2026-12-26   设为该日期
             //   --es setsched clear         清空

@@ -38,7 +38,18 @@ public class BootReceiver extends BroadcastReceiver {
 
         if (StateStore.isNorebootMode(appCtx)) {
             // ---------- 免重启模式：只拉常驻服务 ----------
-            startStandbyService(ctx);
+            //
+            // ★ 只在 BOOT_COMPLETED（用户已解锁）时拉服务。
+            //   LOCKED_BOOT_COMPLETED 属于 direct boot 阶段，
+            //   此时不能启动 Activity（AMS 会拒绝），也就无法用
+            //   「透明 Activity 激活」这条路径。
+            String act = intent.getAction();
+            if (Intent.ACTION_BOOT_COMPLETED.equals(act)
+                    || Intent.ACTION_MY_PACKAGE_REPLACED.equals(act)) {
+                startStandbyService(ctx);
+            } else {
+                Log.i(TAG, "免重启模式：等 BOOT_COMPLETED 再拉服务（当前 " + act + "）");
+            }
             return;
         }
 
@@ -74,51 +85,33 @@ public class BootReceiver extends BroadcastReceiver {
     /**
      * 拉起免重启链的常驻服务。
      *
-     * ★ 必须用 startForegroundService，不能用 startService（2026-12-27 实测）：
-     *   开机时进程是「冷」的，AMS 把它判为 cached=true / empty=true，
-     *   普通 startService 会被 AMS 静默跳过 —— 表现为
-     *   `am startservice` 报 "Error: Not found; no service started"，
-     *   Service.onCreate 从不执行，日志里只有「常驻服务已拉起」的假象。
-     *   startForegroundService 会让 AMS 把进程提到前台服务优先级，
-     *   Service 的 onCreate 必定执行（且我们已在 onCreate 里调 startForeground）。
+     * ★ 2026-12-27 实测：直接在这里启动服务是【不行的】。
+     *
+     *   Android 8.0 起的后台执行限制：App 没有前台 Activity 时，
+     *   AMS 不允许后台启动 Service。system uid 在本 ROM 上没有豁免。
+     *
+     *   实测对照（同一进程、同一调用方式）：
+     *     开机进程 + 只发广播             → 服务起不来
+     *     开机进程 + 先起一个 Activity 再发 → 服务正常起来
+     *
+     *   所以改为启动透明 Activity（BootActivator），
+     *   由它在 onCreate 里启动服务，然后自动 finish。
      */
     private void startStandbyService(Context ctx) {
         try {
-            // ★ 走 CalendarUpdater.startStandbyService()：
-            //   system uid 下必须用 startForegroundServiceAsUser，
-            //   否则 ContextImpl 抛 "without a qualified user"，服务根本不起。
-            CalendarUpdater.startStandbyService(ctx);
-            Log.i(TAG, "常驻服务已请求拉起");
-
-            // 确认服务真的起来了（startForegroundService 不保证组件已创建）
-            boolean alive = false;
-            for (int i = 0; i < 10 && !alive; i++) {
-                Thread.sleep(500);
-                android.app.ActivityManager am =
-                        (android.app.ActivityManager) ctx.getSystemService(
-                                Context.ACTIVITY_SERVICE);
-                if (am != null) {
-                    java.util.List<android.app.ActivityManager.RunningServiceInfo> list =
-                            am.getRunningServices(100);
-                    if (list != null) {
-                        for (android.app.ActivityManager.RunningServiceInfo si : list) {
-                            if (si.service != null
-                                    && si.service.getPackageName()
-                                            .equals(ctx.getPackageName())) {
-                                alive = true;
-                                Log.i(TAG, "常驻服务运行中: " + si.service.getClassName());
-                                break;
-                            }
-                        }
-                    }
-                }
-            }
-            if (!alive) {
-                Log.e(TAG, "★ 警告：startForegroundService 后服务仍未出现在运行列表"
-                        + "（免重启链可能未生效）");
-            }
+            Intent act = new Intent(ctx, BootActivator.class);
+            act.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK
+                    | Intent.FLAG_ACTIVITY_EXCLUDE_FROM_RECENTS
+                    | Intent.FLAG_ACTIVITY_NO_ANIMATION);
+            ctx.startActivity(act);
+            Log.i(TAG, "已启动开机激活 Activity（透明）");
         } catch (Throwable t) {
-            Log.e(TAG, "拉起常驻服务失败（免重启链不可用）", t);
+            Log.e(TAG, "启动激活 Activity 失败，回退到直接启动服务", t);
+            try {
+                CalendarUpdater.startStandbyService(ctx);
+            } catch (Throwable t2) {
+                Log.e(TAG, "拉起常驻服务失败（免重启链不可用）", t2);
+            }
         }
     }
 }

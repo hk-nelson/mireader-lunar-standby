@@ -158,6 +158,32 @@
             </intent-filter>
         </receiver>
 
+        <!--
+            开机激活器：透明、无标题、不进最近任务。
+            用来把进程提到前台，让 AMS 允许后台启动常驻服务。
+        -->
+        <activity
+            android:name=".BootActivator"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:noHistory="true"
+            android:launchMode="singleInstance"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar">
+            <intent-filter>
+                <action android:name="com.duokan.calendar.action.BOOT_ACTIVATE" />
+            </intent-filter>
+        </activity>
+
+        <!-- LunarCalendarView 参数矩阵（blackText × charging） -->
+        <receiver
+            android:name=".LcvMatrixReceiver"
+            android:enabled="true"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="com.duokan.calendar.action.LCV_MATRIX" />
+            </intent-filter>
+        </receiver>
+
         <!-- LunarCalendarView API 面探测 -->
         <receiver
             android:name=".LunarProbeReceiver"

@@ -177,6 +177,7 @@ reference/images/                 视觉基准与实机效果图
 | [docs/PITFALLS.md](docs/PITFALLS.md) | **踩过的坑，移植前必读** |
 | [docs/SOLUTION-A-RESOURCE-COVERAGE.md](docs/SOLUTION-A-RESOURCE-COVERAGE.md) | 方案 A 覆盖的 14 项资源、备份与回退 |
 | [docs/FIX-scheduled-update-skip.md](docs/FIX-scheduled-update-skip.md) | 「定时更新到点不重启」的根因与修复 |
+| [docs/NOREBOOT-ROUTE.md](docs/NOREBOOT-ROUTE.md) | 免重启路线：显示等价性验证、开机自启解法 |
 
 ---
 

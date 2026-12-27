@@ -37,14 +37,28 @@ public class NorebootUpdater {
      * @param force true 时忽略「今天已更新」判断
      */
     public static boolean run(Context ctx, boolean force) {
+        return run(ctx, force, 0, 0, 0);
+    }
+
+    /**
+     * 执行一次免重启更新，可指定日期（0/0/0 = 用当天）。
+     *
+     * @param y 年，0 表示当天
+     * @param m 月，0 表示当天
+     * @param d 日，0 表示当天
+     */
+    public static boolean run(Context ctx, boolean force, int y, int m, int d) {
         if (!force && StateStore.isUpdatedToday(ctx)) {
             Log.i(TAG, "already updated today, skip");
             return true;
         }
         try {
-            Log.i(TAG, "=== noreboot update start " + StateStore.today() + " ===");
+            Log.i(TAG, "=== noreboot update start " + StateStore.today()
+                    + (y > 0 ? (" 目标日期=" + y + "-" + m + "-" + d) : "") + " ===");
 
-            Bitmap bmp = DarkCalendarBuilder.build(ctx);
+            Bitmap bmp = (y > 0)
+                    ? DarkCalendarBuilder.build(ctx, y, m, d)
+                    : DarkCalendarBuilder.build(ctx);
             if (bmp == null) {
                 Log.e(TAG, "build returned null");
                 StateStore.markAttempt(ctx, false);

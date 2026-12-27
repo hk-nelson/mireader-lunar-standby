@@ -219,6 +219,17 @@ public class StandbyCalendarService extends Service {
      * 需要 WakeLock 阻塞住系统；预生成则把这一步挪到空闲时刻，
      * 熄屏时只需切可见性（实测 1ms）。
      */
+    /**
+     * 预生成 + 加载今日内容。
+     *
+     * ★ 2026-12-27 修正：reload 信号路径不应该重新生成图。
+     *   NorebootUpdater 已经把新图写到 standby_bg.png 并发出 reload，
+     *   服务如果再生成一遍，会用「当天」的图覆盖掉刚写好的新图，
+     *   导致「App 换图 → 息屏显示跟着变」这条链失效。
+     *   所以这里拆成两步：
+     *     primeContent() = 生成（可能覆盖）+ 加载
+     *     loadContent()  = 只加载已有文件
+     */
     private void primeContent() {
         try {
             // ★ 总是重建 Bitmap：
@@ -234,34 +245,40 @@ public class StandbyCalendarService extends Service {
             }
             log("今日内容已生成 " + png.getAbsolutePath()
                     + " " + png.length() + " bytes");
-            // ★ View 只能在创建它的线程上操作：
-            //   setImageBitmap 从后台线程调用会抛
-            //   ViewRootImpl$CalledFromWrongThreadException
-            final String path = png.getAbsolutePath();
-            h.post(new Runnable() {
-                @Override
-                public void run() {
-                    // ★ A/B 实验开关：不替换背景，用系统 photo5 资源原样显示，
-                    //   用于隔离「drawable 差异」与「窗口/合成层差异」。
-                    if (StateStore.isAbNoBg(StandbyCalendarService.this)) {
-                        Log.i(TAG, "AB 模式：保留系统 photo5 背景");
-                        return;
-                    }
-                    // ★ 走 decodeFile 路径，与系统渲染 framework 资源一致。
-                    //   实测：Canvas 直画的 Bitmap 少一半中间灰，e-ink 上偏淡。
-                    if (StateStore.isSystemDecodePath(StandbyCalendarService.this)) {
-                        // ★ 复现系统的完整链：decodeResource 的 1.25×密度放大
-                        //   → ImageView FIT_XY 缩回 → 与重启链像素级同源。
-                        setBackgroundFromFileSystemPath(path);
-                    } else {
-                        setBackgroundFromFile(path);
-                    }
-                }
-            });
+            loadContent(png.getAbsolutePath());
             primed = true;
         } catch (Throwable t) {
             log("预生成失败: " + t);
         }
+    }
+
+    /**
+     * 只加载已有的 PNG 文件（不重新生成）。
+     *
+     * 用于 reload 信号：图已经由 NorebootUpdater 写好了，
+     * 这里只负责把它解码并贴到 View 上。
+     */
+    private void loadContent(final String path) {
+        h.post(new Runnable() {
+            @Override
+            public void run() {
+                // ★ A/B 实验开关：不替换背景，用系统 photo5 资源原样显示，
+                //   用于隔离「drawable 差异」与「窗口/合成层差异」。
+                if (StateStore.isAbNoBg(StandbyCalendarService.this)) {
+                    Log.i(TAG, "AB 模式：保留系统 photo5 背景");
+                    return;
+                }
+                // ★ 走 decodeFile 路径，与系统渲染 framework 资源一致。
+                //   实测：Canvas 直画的 Bitmap 少一半中间灰，e-ink 上偏淡。
+                if (StateStore.isSystemDecodePath(StandbyCalendarService.this)) {
+                    // ★ 复现系统的完整链：decodeResource 的 1.25×密度放大
+                    //   → ImageView FIT_XY 缩回 → 与重启链像素级同源。
+                    setBackgroundFromFileSystemPath(path);
+                } else {
+                    setBackgroundFromFile(path);
+                }
+            }
+        });
     }
 
     /** 生成当天的日历 PNG 文件（供 decodeFile 加载） */
@@ -302,7 +319,10 @@ public class StandbyCalendarService extends Service {
 
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
-        // ★ 2026-12-27：收到重载信号时重新生成 + 刷新（免重启链的每日更新入口）
+        // ★ 2026-12-27：收到重载信号时【只重新加载】，不重新生成。
+        //   图已经由 NorebootUpdater 写进 standby_bg.png 了，
+        //   这里再生成一遍会用「当天」的图把它覆盖掉，
+        //   免重启链的换图能力就没了。
         if (intent != null
                 && NorebootUpdater.ACTION_RELOAD.equals(intent.getAction())) {
             log("收到重载信号");
@@ -310,7 +330,21 @@ public class StandbyCalendarService extends Service {
             new Thread(new Runnable() {
                 @Override
                 public void run() {
-                    primeContent();
+                    try {
+                        java.io.File dir = getExternalFilesDir(null);
+                        if (dir == null) dir = getFilesDir();
+                        java.io.File png = new java.io.File(dir, NorebootUpdater.FILE_NAME);
+                        if (!png.exists()) {
+                            log("重载失败：文件不存在 " + png.getAbsolutePath());
+                            return;
+                        }
+                        log("重载已有图 " + png.getAbsolutePath()
+                                + " " + png.length() + " bytes");
+                        loadContent(png.getAbsolutePath());
+                        primed = true;
+                    } catch (Throwable t) {
+                        log("重载失败: " + t);
+                    }
                 }
             }).start();
         }
