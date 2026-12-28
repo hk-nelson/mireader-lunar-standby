@@ -132,6 +132,44 @@ public class NorebootReceiver extends BroadcastReceiver {
                 return;
             }
 
+            // ★ 熔断逻辑自测钩子（2026-12-28）
+            //   熔断的连续性判定跨多天，靠自然等待没法验证；
+            //   设备又无 root 读不到 SharedPreferences。
+            //   这里提供「注入指定日期的失败/成功」入口，
+            //   用真实 Java 代码跑完整状态机，结果打到 logcat。
+            //
+            //   --es failtest fail --es failday 2026-12-01   注入一次失败
+            //   --es failtest ok   --es failday 2026-12-04   注入一次成功
+            //   --es failtest read                          打印当前 streak 状态
+            //   --es failtest circuit --es failday 2026-12-04 判断熔断是否打开
+            //   --es failtest clear                         清空失败计数
+            if (intent.hasExtra("failtest")) {
+                try {
+                    String op = intent.getStringExtra("failtest");
+                    String day = intent.getStringExtra("failday");
+                    if ("fail".equals(op)) {
+                        int s = StateStore.debugMarkFailOn(app, day);
+                        Log.i(TAG, "FAILTEST inject fail on " + day
+                                + " → streak=" + s);
+                    } else if ("ok".equals(op)) {
+                        int s = StateStore.debugMarkSuccessOn(app, day);
+                        Log.i(TAG, "FAILTEST inject success on " + day
+                                + " → streak=" + s);
+                    } else if ("circuit".equals(op)) {
+                        boolean open = StateStore.debugCircuitOpenOn(app, day);
+                        Log.i(TAG, "FAILTEST circuit on " + day + " → " + open);
+                    } else if ("clear".equals(op)) {
+                        StateStore.debugClearFail(app);
+                        Log.i(TAG, "FAILTEST cleared");
+                    } else {
+                        Log.i(TAG, "FAILTEST state: " + StateStore.debugFailRaw(app));
+                    }
+                } catch (Throwable t) {
+                    Log.e(TAG, "failtest 失败: " + t);
+                }
+                return;
+            }
+
             // ★ 设定「定时任务完成日」标记（测试用）
             //   --es setsched 2026-12-26   设为该日期
             //   --es setsched clear         清空
@@ -164,6 +202,8 @@ public class NorebootReceiver extends BroadcastReceiver {
                 Log.i(TAG, "scheduled_run_day = " + StateStore.scheduledRunDay(app));
                 Log.i(TAG, "standby_day       = " + StateStore.standbyContentDay(app));
                 Log.i(TAG, "fail_count        = " + StateStore.failCount(app));
+                Log.i(TAG, "fail_raw          = " + StateStore.debugFailRaw(app));
+                Log.i(TAG, "fail_circuit_open = " + StateStore.isFailCircuitOpen(app));
                 Log.i(TAG, "update_time       = "
                         + StateStore.updateHour(app) + ":" + StateStore.updateMinute(app));
                 // ★ 显示相关的调试开关也要 dump 出来。
@@ -350,6 +390,8 @@ public class NorebootReceiver extends BroadcastReceiver {
                 Log.i(TAG, "scheduled_run_day = " + StateStore.scheduledRunDay(app));
                 Log.i(TAG, "standby_day       = " + StateStore.standbyContentDay(app));
                 Log.i(TAG, "fail_count        = " + StateStore.failCount(app));
+                Log.i(TAG, "fail_raw          = " + StateStore.debugFailRaw(app));
+                Log.i(TAG, "fail_circuit_open = " + StateStore.isFailCircuitOpen(app));
                 Log.i(TAG, "update_time       = "
                         + StateStore.updateHour(app) + ":" + StateStore.updateMinute(app));
                 // ★ 显示相关的调试开关也要 dump 出来。

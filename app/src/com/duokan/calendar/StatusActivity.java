@@ -338,7 +338,9 @@ public class StatusActivity extends Activity {
         sb.append("── 重启更新链（方案 A）──\n");
         sb.append("上次更新：").append(StateStore.lastUpdateDay(this)).append('\n');
         sb.append("今日状态：").append(StateStore.isUpdatedToday(this) ? "已更新 ✓" : "未更新").append('\n');
-        sb.append("连续失败：").append(StateStore.failCount(this)).append(" 次\n");
+        sb.append("连续失败：").append(StateStore.failCount(this)).append(" 天")
+                .append("（熔断阈值 ").append(StateStore.MAX_FAIL_DAYS).append(" 天）\n");
+        sb.append("熔断状态：").append(StateStore.isFailCircuitOpen(this) ? "已熔断 ✗" : "正常 ✓").append('\n');
         sb.append("允许自动重试：").append(StateStore.shouldAutoRun(this) ? "是" : "否").append('\n');
         sb.append("每日自动更新时刻：")
                 .append(String.format("%02d:%02d",

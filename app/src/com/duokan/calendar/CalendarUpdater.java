@@ -93,8 +93,9 @@ public class CalendarUpdater {
                 //   只会耗电且永远修不好，不如停掉等人工介入。
                 if (!force && failCircuitOpen(ctx)) {
                     Log.w(TAG, "定时任务失败熔断（连续失败 "
-                            + StateStore.failCount(ctx) + " 次 >= "
-                            + StateStore.MAX_FAIL + "），今日不再自动重启");
+                            + StateStore.failCount(ctx) + " 天 >= "
+                            + StateStore.MAX_FAIL_DAYS + "），本次不再自动重启"
+                            + "（冷却期结束后会放行一次试探）");
                     return true;
                 }
                 Log.i(TAG, "定时任务：到点无条件执行更新并重启"
@@ -115,12 +116,14 @@ public class CalendarUpdater {
     /**
      * 定时任务的失败熔断是否打开。
      *
-     * 条件：当天连续失败次数已达上限。
-     * 注意 failCount 在成功时会被清零，所以「昨天失败三次」不会
-     * 影响今天的闹钟 —— 只有当天连续失败才会熔断。
+     * ★ 2026-12-28 语义修正：
+     *   原来是「当天连续失败次数 >= 3」，但定时任务一天只触发一次，
+     *   永远达不到 3 次 → 熔断形同虚设 → recovery 装不上时
+     *   设备会每天定时重启失败且永远修不好。
+     *   现在改为「连续失败 N 天」，阈值可实际触发。
      */
     private static boolean failCircuitOpen(Context ctx) {
-        return StateStore.failCount(ctx) >= StateStore.MAX_FAIL;
+        return StateStore.isFailCircuitOpen(ctx);
     }
 
     private static boolean doRun(Context ctx, final int source) {
@@ -153,7 +156,9 @@ public class CalendarUpdater {
 
             if (!r.ok) {
                 int fail = StateStore.markAttempt(ctx, false);
-                Log.e(TAG, "update failed at step " + r.step + " (fail=" + fail + ")");
+                Log.e(TAG, "update failed at step " + r.step
+                        + " (连续失败 " + fail + " 天，熔断阈值 "
+                        + StateStore.MAX_FAIL_DAYS + " 天)");
                 return false;
             }
 

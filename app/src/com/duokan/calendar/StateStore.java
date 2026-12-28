@@ -44,8 +44,22 @@ public class StateStore {
      *   明天 failCount 仍是 3 → 熔断永久生效 → 闹钟再也不重启。
      *   加日期戳后，跨天读到不同日期即视为 0 次失败，
      *   熔断自动恢复。
+     *
+     * ★ 2026-12-28 再次修正（熔断阈值语义）：
+     *   本键现在表示【连续失败的天数】，不是「同一天内失败了几次」。
+     *   原因：定时任务一天只触发一次，「当天失败 3 次」永远达不到，
+     *   熔断形同虚设；一旦 recovery 装不上，设备会每天定时重启
+     *   失败且永远修不好。
      */
     private static final String KEY_FAIL_DAY = "fail_day";
+    /**
+     * 上一次【失败】发生在哪一天（2026-12-28 新增）。
+     *
+     * ★ 连续失败天数的判定依据：
+     *   连续 = 上一次失败那天就是「昨天」或「今天」。
+     *   如果上次失败是 3 天前，说明中间有成功的日子，streak 断开。
+     */
+    private static final String KEY_FAIL_LAST_DAY = "fail_last_day";
     /** 每日自动更新时刻（时），可运行时改，不用重建 APK */
     private static final String KEY_UPDATE_HOUR = "update_hour";
     /** 每日自动更新时刻（分），可运行时改，不用重建 APK */
@@ -62,8 +76,27 @@ public class StateStore {
     public static final String MODE_REBOOT = "reboot";
     public static final String MODE_NOREBOOT = "noreboot";
 
-    /** 连续失败达到这个次数，当天就不再自动重试（防重启循环） */
-    public static final int MAX_FAIL = 3;
+    /**
+     * 连续失败达到这个天数后触发熔断（防重启循环）。
+     *
+     * ★ 2026-12-28 语义修正：
+     *   原来是「当天失败 3 次」，但定时任务一天只触发一次，
+     *   这个阈值永远达不到 → 熔断形同虚设 →
+     *   recovery 装不上时设备会每天定时重启失败、永远修不好。
+     *   现在改为「连续失败 3 天」，可实际触发。
+     */
+    public static final int MAX_FAIL_DAYS = 3;
+    /**
+     * 熔断后的冷却天数（2026-12-28）。
+     *
+     * ★ 为什么需要冷却而不是永久停用：
+     *   熔断的目的是「别再天天重启失败了」，不是「永远不更新」。
+     *   冷却结束后允许一次试探性尝试：
+     *     成功 → 计数清零、熔断解除，完全恢复正常；
+     *     失败 → 重新熔断，再冷却。
+     *   这样既避免长期空转耗电，又保留了自愈能力。
+     */
+    public static final int COOLDOWN_DAYS = 1;
 
     public static String today() {
         return new SimpleDateFormat("yyyy-MM-dd", Locale.CHINA).format(new Date());
@@ -73,10 +106,13 @@ public class StateStore {
         SharedPreferences sp = ctx.getSharedPreferences(PREF, Context.MODE_PRIVATE);
         // ★ 用 commit()：这个标记写在 reboot recovery 之前，
         //   进程随后即被杀，apply() 的异步落盘可能来不及完成。
+        // ★ 2026-12-28：成功时一并清掉连续失败计数与失败日期戳，
+        //   让熔断完全解除（成功即恢复正常）。
         sp.edit()
                 .putString(KEY_LAST_UPDATE_DAY, today())
                 .putInt(KEY_FAIL_COUNT, 0)
                 .putString(KEY_FAIL_DAY, today())
+                .putString(KEY_FAIL_LAST_DAY, "")
                 .commit();
     }
 
@@ -139,6 +175,8 @@ public class StateStore {
         sp.edit()
                 .remove(KEY_LAST_UPDATE_DAY)
                 .remove(KEY_FAIL_COUNT)
+                .remove(KEY_FAIL_DAY)
+                .remove(KEY_FAIL_LAST_DAY)
                 .apply();
     }
 
@@ -322,52 +360,196 @@ public class StateStore {
         return sp.getInt("refresh_mode", 4);
     }
 
-    // ---------------- 失败计数 / 冷却 ----------------
+    // ---------------- 失败计数 / 熔断 ----------------
+    //
+    // ★ 2026-12-28 语义定稿：连续失败【天数】streak
+    //
+    //   原实现是「当天失败了几次」（fail_count + fail_day），
+    //   但定时任务一天只触发一次 → 阈值 3 永远达不到 → 熔断形同虚设。
+    //
+    //   现在的语义：
+    //     成功           → streak = 0（完全清零，恢复正常）
+    //     失败           → streak = 上次 streak + 1（若上次失败不是昨天/今天则从 1 开始）
+    //     streak >= 3    → 熔断，暂停自动重试
+    //     熔断后进入冷却 → 冷却结束允许一次试探
+    //
+    //   关键：跨天时【不】直接清零。跨天归零会让「天天失败」
+    //   永远达不到阈值，等于没有熔断。连续性由 fail_last_day 判定。
 
-    /** 记录一次尝试（无论成败），返回失败次数。 */
-    public static int markAttempt(Context ctx, boolean success) {
-        SharedPreferences sp = ctx.getSharedPreferences(PREF, Context.MODE_PRIVATE);
-        int fail = sp.getInt(KEY_FAIL_COUNT, 0);
-        if (success) {
-            fail = 0;
-        } else {
-            // ★ 2026-12-28：跨天时失败计数从 0 重新开始。
-            //   否则今天熔断后，明天 failCount 仍是 3，熔断永久生效。
-            String day = sp.getString(KEY_FAIL_DAY, "");
-            if (!today().equals(day)) {
-                fail = 0;
-            }
-            fail = fail + 1;
+    /** 计算两个日期字符串相差的天数（b - a），日期格式 yyyy-MM-dd */
+    private static int daysBetween(String a, String b) {
+        try {
+            SimpleDateFormat f = new SimpleDateFormat("yyyy-MM-dd", Locale.CHINA);
+            long t1 = f.parse(a).getTime();
+            long t2 = f.parse(b).getTime();
+            return (int) ((t2 - t1) / (24L * 60L * 60L * 1000L));
+        } catch (Throwable t) {
+            return Integer.MAX_VALUE;   // 解析失败：视为相隔很远（streak 断开）
         }
-        sp.edit()
-                .putLong(KEY_LAST_ATTEMPT_TS, System.currentTimeMillis())
-                .putInt(KEY_FAIL_COUNT, fail)
-                .putString(KEY_FAIL_DAY, today())
-                .apply();
-        return fail;
     }
 
     /**
-     * 今天的连续失败次数（跨天自动归零）。
+     * 记录一次尝试（无论成败），返回当前连续失败天数。
+     */
+    public static int markAttempt(Context ctx, boolean success) {
+        SharedPreferences sp = ctx.getSharedPreferences(PREF, Context.MODE_PRIVATE);
+        String today = today();
+        int streak;
+        if (success) {
+            // 成功 → 连续失败计数完全清零
+            streak = 0;
+        } else {
+            int prev = sp.getInt(KEY_FAIL_COUNT, 0);
+            String lastDay = sp.getString(KEY_FAIL_LAST_DAY, "");
+            // 连续性判定：上次失败发生在今天或昨天 → streak 累加；
+            // 否则（更早 / 从未失败）→ 重新从 1 开始。
+            if (!lastDay.isEmpty()
+                    && (today.equals(lastDay) || daysBetween(lastDay, today) == 1)) {
+                streak = prev + 1;
+            } else {
+                streak = 1;
+            }
+        }
+        SharedPreferences.Editor ed = sp.edit()
+                .putLong(KEY_LAST_ATTEMPT_TS, System.currentTimeMillis())
+                .putInt(KEY_FAIL_COUNT, streak)
+                .putString(KEY_FAIL_DAY, today);
+        if (success) {
+            ed.putString(KEY_FAIL_LAST_DAY, "");
+        } else {
+            ed.putString(KEY_FAIL_LAST_DAY, today);
+        }
+        ed.apply();
+        return streak;
+    }
+
+    /**
+     * 当前连续失败天数。
      *
-     * ★ 2026-12-28：读取时也判断日期，跨天即视为 0 次失败。
+     * ★ 与 markAttempt 的语义保持一致：跨天【不】清零。
+     *   连续性由 fail_last_day 判定 —— 如果上次失败早于昨天，
+     *   说明中间断过，streak 应视为 0。
      */
     public static int failCount(Context ctx) {
         SharedPreferences sp = ctx.getSharedPreferences(PREF, Context.MODE_PRIVATE);
-        String day = sp.getString(KEY_FAIL_DAY, "");
-        if (!today().equals(day)) {
+        int streak = sp.getInt(KEY_FAIL_COUNT, 0);
+        if (streak <= 0) {
             return 0;
         }
-        return sp.getInt(KEY_FAIL_COUNT, 0);
+        String lastDay = sp.getString(KEY_FAIL_LAST_DAY, "");
+        if (lastDay.isEmpty()) {
+            return 0;
+        }
+        String today = today();
+        // 上次失败是今天或昨天 → 连续，保留 streak
+        if (today.equals(lastDay) || daysBetween(lastDay, today) == 1) {
+            return streak;
+        }
+        // 上次失败早于昨天 → 中间断过，streak 失效
+        return 0;
+    }
+
+    /**
+     * 熔断是否打开。
+     *
+     * 条件：连续失败天数已达上限，且还在冷却期之内。
+     * 冷却期结束后自动放行一次试探性尝试（成功即完全恢复）。
+     */
+    public static boolean isFailCircuitOpen(Context ctx) {
+        SharedPreferences sp = ctx.getSharedPreferences(PREF, Context.MODE_PRIVATE);
+        int streak = sp.getInt(KEY_FAIL_COUNT, 0);
+        if (streak < MAX_FAIL_DAYS) {
+            return false;
+        }
+        String lastDay = sp.getString(KEY_FAIL_LAST_DAY, "");
+        if (lastDay.isEmpty()) {
+            return false;
+        }
+        int gap = daysBetween(lastDay, today());
+        // gap >= 1 表示距上次失败已过 COOLDOWN_DAYS 天 → 冷却结束，放行试探
+        return gap < COOLDOWN_DAYS;
     }
 
     /**
      * 是否允许自动重试。
-     * 条件：今天还没更新成功，且连续失败次数未超上限。
+     *
+     * 条件：今天还没更新成功，且熔断未打开。
      */
     public static boolean shouldAutoRun(Context ctx) {
         if (isUpdatedToday(ctx)) return false;
-        return failCount(ctx) < MAX_FAIL;
+        return !isFailCircuitOpen(ctx);
+    }
+
+    // ---------------- 熔断自测钩子（2026-12-28）----------------
+    //
+    // ★ 为什么需要：
+    //   熔断逻辑的连续性判定跨多天，靠自然等待没法验证。
+    //   设备无 root，读不到 SharedPreferences 文件，
+    //   所以提供一组「注入指定日期的失败/成功」的调试入口，
+    //   用真实 Java 代码跑完整个状态机，结果打到 logcat。
+
+    /** 注入一次失败（指定日期），返回当前 streak */
+    public static int debugMarkFailOn(Context ctx, String day) {
+        return debugMark(ctx, false, day);
+    }
+
+    /** 注入一次成功（指定日期），返回当前 streak */
+    public static int debugMarkSuccessOn(Context ctx, String day) {
+        return debugMark(ctx, true, day);
+    }
+
+    private static int debugMark(Context ctx, boolean success, String day) {
+        SharedPreferences sp = ctx.getSharedPreferences(PREF, Context.MODE_PRIVATE);
+        int streak;
+        if (success) {
+            streak = 0;
+        } else {
+            int prev = sp.getInt(KEY_FAIL_COUNT, 0);
+            String lastDay = sp.getString(KEY_FAIL_LAST_DAY, "");
+            if (!lastDay.isEmpty()
+                    && (day.equals(lastDay) || daysBetween(lastDay, day) == 1)) {
+                streak = prev + 1;
+            } else {
+                streak = 1;
+            }
+        }
+        SharedPreferences.Editor ed = sp.edit()
+                .putInt(KEY_FAIL_COUNT, streak)
+                .putString(KEY_FAIL_DAY, day)
+                .putString(KEY_FAIL_LAST_DAY, success ? "" : day);
+        ed.apply();
+        return streak;
+    }
+
+    /** 读取 streak 原始值与失败日期戳（调试用） */
+    public static String debugFailRaw(Context ctx) {
+        SharedPreferences sp = ctx.getSharedPreferences(PREF, Context.MODE_PRIVATE);
+        return "streak=" + sp.getInt(KEY_FAIL_COUNT, 0)
+                + " fail_last_day=" + sp.getString(KEY_FAIL_LAST_DAY, "(none)")
+                + " fail_day=" + sp.getString(KEY_FAIL_DAY, "(none)")
+                + " read=" + failCount(ctx)
+                + " circuit=" + isFailCircuitOpen(ctx);
+    }
+
+    /** 以指定日期为「今天」判断熔断是否打开（调试用） */
+    public static boolean debugCircuitOpenOn(Context ctx, String day) {
+        SharedPreferences sp = ctx.getSharedPreferences(PREF, Context.MODE_PRIVATE);
+        int streak = sp.getInt(KEY_FAIL_COUNT, 0);
+        if (streak < MAX_FAIL_DAYS) {
+            return false;
+        }
+        String lastDay = sp.getString(KEY_FAIL_LAST_DAY, "");
+        if (lastDay.isEmpty()) {
+            return false;
+        }
+        return daysBetween(lastDay, day) < COOLDOWN_DAYS;
+    }
+
+    /** 清空失败计数（调试用） */
+    public static void debugClearFail(Context ctx) {
+        SharedPreferences sp = ctx.getSharedPreferences(PREF, Context.MODE_PRIVATE);
+        sp.edit().remove(KEY_FAIL_COUNT).remove(KEY_FAIL_DAY)
+                .remove(KEY_FAIL_LAST_DAY).apply();
     }
 
     // ---------------- 每日更新时刻（可运行时配置）----------------
