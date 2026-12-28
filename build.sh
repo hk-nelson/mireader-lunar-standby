@@ -14,11 +14,24 @@
 set -euo pipefail
 
 PROJ="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-BT="${MIREADER_BUILDTOOLS:-$PROJ/toolchain/buildtools}"
-KS="${1:-${MIREADER_PLATFORM_KEY:-}}"
+MIREADER_HOME="${MIREADER_HOME:-$PROJ/../..}"   # → ~/.hermes/mireader
+
+# toolchain 查找顺序（前者优先）：
+#   1) 环境变量
+#   2) 项目内 toolchain/（tools/fetch_toolchain.sh 下载的默认位置）
+#   3) ~/.hermes/mireader/toolchain/（本机实际位置）
+find_first() {
+  for c in "$@"; do
+    [ -e "$c" ] && { echo "$c"; return; }
+  done
+  echo ""
+}
+
+BT="${MIREADER_BUILDTOOLS:-$(find_first "$PROJ/toolchain/buildtools" "$MIREADER_HOME/buildtools")}"
+KS="${1:-${MIREADER_PLATFORM_KEY:-$(find_first "$MIREADER_HOME/signing/platform.p12" "$PROJ/signing/platform.p12")}}"
 KS_PASS="${MIREADER_KEY_PASS:-android}"
 KS_ALIAS="${MIREADER_KEY_ALIAS:-platform}"
-ANDROID_JAR="${ANDROID_JAR:-$PROJ/toolchain/android.jar}"
+ANDROID_JAR="${ANDROID_JAR:-$(find_first "$PROJ/toolchain/android.jar" "$MIREADER_HOME/toolchain/android.jar")}"
 
 OUT="$PROJ/build"
 
@@ -28,12 +41,24 @@ if [ -z "$KS" ]; then
   echo "   见 docs/SIGNING.md"
   exit 1
 fi
+if [ -z "$ANDROID_JAR" ]; then
+  echo "!! 找不到 android.jar。任选其一："
+  echo "   - 跑 tools/fetch_toolchain.sh"
+  echo "   - 设 ANDROID_JAR=/path/to/android.jar"
+  echo "   - 放到 $MIREADER_HOME/toolchain/android.jar"
+  exit 1
+fi
 for f in "$KS" "$ANDROID_JAR"; do
   [ -f "$f" ] || { echo "!! 缺少文件: $f"; exit 1; }
 done
 for t in aapt aapt2 d8 zipalign apksigner; do
   [ -x "$BT/$t" ] || { echo "!! 缺少工具: $BT/$t （跑 tools/fetch_toolchain.sh）"; exit 1; }
 done
+
+echo "==> toolchain"
+echo "    buildtools : $BT"
+echo "    android.jar: $ANDROID_JAR"
+echo "    签名密钥  : $KS"
 
 rm -rf "$OUT"
 mkdir -p "$OUT/classes" "$OUT/gen" "$OUT/dex"
