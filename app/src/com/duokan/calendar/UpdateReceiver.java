@@ -34,9 +34,16 @@ public class UpdateReceiver extends BroadcastReceiver {
                 CalendarUpdater.rearmNextDay(appCtx);
 
                 // ★ 按显示模式分派：免重启模式不重启设备。
-                boolean ok = StateStore.isNorebootMode(appCtx)
-                        ? NorebootUpdater.run(appCtx, force)
-                        : CalendarUpdater.run(appCtx, force);
+                //   重启模式走 SRC_SCHEDULED —— 2026-12-28 起，
+                //   定时任务到点【无条件】执行更新并重启，不再因为
+                //   「今天已更新过」而 skip。
+                boolean ok;
+                if (StateStore.isNorebootMode(appCtx)) {
+                    ok = NorebootUpdater.run(appCtx, force);
+                } else {
+                    ok = CalendarUpdater.run(appCtx, force,
+                            CalendarUpdater.SRC_SCHEDULED);
+                }
                 Log.i(TAG, "update result ok=" + ok
                         + " mode=" + StateStore.displayMode(appCtx));
             }

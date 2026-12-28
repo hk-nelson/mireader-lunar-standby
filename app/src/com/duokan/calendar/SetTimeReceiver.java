@@ -122,7 +122,8 @@ public class SetTimeReceiver extends BroadcastReceiver {
                 new Thread(new Runnable() {
                     @Override
                     public void run() {
-                        CalendarUpdater.run(appCtx, force);
+                        // 手动调试广播，语义等同手动触发 → SRC_MANUAL
+                        CalendarUpdater.run(appCtx, force, CalendarUpdater.SRC_MANUAL);
                     }
                 }).start();
             }

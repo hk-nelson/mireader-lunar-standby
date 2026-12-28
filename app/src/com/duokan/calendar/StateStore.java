@@ -35,6 +35,17 @@ public class StateStore {
     private static final String KEY_STANDBY_DAY = "standby_content_day";
     private static final String KEY_LAST_ATTEMPT_TS = "last_attempt_ts";
     private static final String KEY_FAIL_COUNT = "fail_count";
+    /**
+     * 失败计数所属的自然日（2026-12-28 新增）。
+     *
+     * ★ 为什么需要：
+     *   定时任务的失败熔断依赖 failCount，但 failCount 原本
+     *   只在【成功】时才清零。若今天失败 3 次触发熔断，
+     *   明天 failCount 仍是 3 → 熔断永久生效 → 闹钟再也不重启。
+     *   加日期戳后，跨天读到不同日期即视为 0 次失败，
+     *   熔断自动恢复。
+     */
+    private static final String KEY_FAIL_DAY = "fail_day";
     /** 每日自动更新时刻（时），可运行时改，不用重建 APK */
     private static final String KEY_UPDATE_HOUR = "update_hour";
     /** 每日自动更新时刻（分），可运行时改，不用重建 APK */
@@ -65,6 +76,7 @@ public class StateStore {
         sp.edit()
                 .putString(KEY_LAST_UPDATE_DAY, today())
                 .putInt(KEY_FAIL_COUNT, 0)
+                .putString(KEY_FAIL_DAY, today())
                 .commit();
     }
 
@@ -319,17 +331,33 @@ public class StateStore {
         if (success) {
             fail = 0;
         } else {
+            // ★ 2026-12-28：跨天时失败计数从 0 重新开始。
+            //   否则今天熔断后，明天 failCount 仍是 3，熔断永久生效。
+            String day = sp.getString(KEY_FAIL_DAY, "");
+            if (!today().equals(day)) {
+                fail = 0;
+            }
             fail = fail + 1;
         }
         sp.edit()
                 .putLong(KEY_LAST_ATTEMPT_TS, System.currentTimeMillis())
                 .putInt(KEY_FAIL_COUNT, fail)
+                .putString(KEY_FAIL_DAY, today())
                 .apply();
         return fail;
     }
 
+    /**
+     * 今天的连续失败次数（跨天自动归零）。
+     *
+     * ★ 2026-12-28：读取时也判断日期，跨天即视为 0 次失败。
+     */
     public static int failCount(Context ctx) {
         SharedPreferences sp = ctx.getSharedPreferences(PREF, Context.MODE_PRIVATE);
+        String day = sp.getString(KEY_FAIL_DAY, "");
+        if (!today().equals(day)) {
+            return 0;
+        }
         return sp.getInt(KEY_FAIL_COUNT, 0);
     }
 

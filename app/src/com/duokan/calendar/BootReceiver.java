@@ -80,7 +80,12 @@ public class BootReceiver extends BroadcastReceiver {
                     if (StateStore.shouldAutoRun(appCtx)) {
                         Log.i(TAG, "not updated today, catch up now (fail="
                                 + StateStore.failCount(appCtx) + ")");
-                        CalendarUpdater.run(appCtx, true);
+                        // 开机补更 = 定时任务该跑而没跑上的补偿，
+                        // 语义等同定时任务 → SRC_SCHEDULED（到点必执行）。
+                        // 注意 shouldAutoRun 已判断「今天没更新过」，
+                        // 所以开机不会因为「今天已更新」而重复重启。
+                        CalendarUpdater.run(appCtx, true,
+                                CalendarUpdater.SRC_SCHEDULED);
                     } else if (StateStore.isUpdatedToday(appCtx)) {
                         Log.i(TAG, "already up to date");
                     } else {

@@ -62,40 +62,65 @@ public class CalendarUpdater {
     /**
      * 执行一次完整更新（含 reboot recovery）。
      *
-     * ★ 2026-12-27 修复的关键点：
-     *   去重判断必须区分来源。
-     *   之前只有一份「今天已更新」标记，手动点一次「立即执行重启更新」
-     *   就把当天的定时任务也一起挡掉了 —— 表现为
-     *   「设了预定时间，到点没动静、不重启」。
+     * ★ 2026-12-28 语义变更（用户明确要求）：
+     *   「只要闹钟到点，就必须重启，不管之前有没有更新。」
      *
-     *   现在：
-     *     定时任务 → 只跟「定时任务自己的完成日」去重
-     *     手动触发 → 跟随真实更新状态（可以覆盖当天的定时任务）
+     *   之前（2026-12-27）的语义是「定时任务一天只跑一次」：
+     *     定时任务 → 跟 scheduled_run_day 去重，当天跑过就 skip。
+     *   这导致：当天任何一次更新（手动按钮 / 补更 / 失败重试）
+     *   都会把当天的闹钟废掉 —— 表现为「到点没动静、不重启」。
+     *   2026-12-28 实测复现：20:25 闹钟准时触发，但打印
+     *   「定时任务今天已跑过（2026-12-28），skip」后什么都没做。
      *
-     * @param force  true 时忽略所有去重判断
+     *   现在的语义：
+     *     定时任务（闹钟） → 【无条件】执行完整更新链并重启。
+     *                        不再看任何「今天已跑过」标记。
+     *     手动触发 → 保持原语义（跟 last_update_day 去重），
+     *                 避免点一次按钮就平白多重启一次。
+     *
+     *   唯一的例外是【失败熔断】：当天定时任务连续失败达上限时跳过，
+     *   防止设备每天定时重启失败（详见下方 failCircuitOpen 判断）。
+     *
+     * @param force  true 时忽略所有去重判断（含熔断）
      * @param source SRC_SCHEDULED / SRC_MANUAL
      */
     public static boolean run(Context ctx, boolean force, int source) {
         synchronized (LOCK) {
-            if (!force) {
-                boolean dup;
-                if (source == SRC_SCHEDULED) {
-                    dup = StateStore.isScheduledRunToday(ctx);
-                    if (dup) {
-                        Log.i(TAG, "定时任务今天已跑过（"
-                                + StateStore.scheduledRunDay(ctx) + "），skip");
-                    }
-                } else {
-                    dup = StateStore.isUpdatedToday(ctx);
-                    if (dup) {
-                        Log.i(TAG, "手动触发：今天已更新过（"
-                                + StateStore.lastUpdateDay(ctx) + "），skip");
-                    }
+            if (source == SRC_SCHEDULED) {
+                // ★ 定时任务：到点必执行，不做「今天已跑过」去重。
+                //   只保留失败熔断 —— 连续失败太多次说明设备端
+                //   出了系统性问题（如 recovery 装不上），再每天重启
+                //   只会耗电且永远修不好，不如停掉等人工介入。
+                if (!force && failCircuitOpen(ctx)) {
+                    Log.w(TAG, "定时任务失败熔断（连续失败 "
+                            + StateStore.failCount(ctx) + " 次 >= "
+                            + StateStore.MAX_FAIL + "），今日不再自动重启");
+                    return true;
                 }
-                if (dup) return true;
+                Log.i(TAG, "定时任务：到点无条件执行更新并重启"
+                        + "（忽略「今天已更新」标记，last="
+                        + StateStore.lastUpdateDay(ctx) + "）");
+            } else if (!force) {
+                // 手动触发：跟真实更新状态去重，保持原语义。
+                if (StateStore.isUpdatedToday(ctx)) {
+                    Log.i(TAG, "手动触发：今天已更新过（"
+                            + StateStore.lastUpdateDay(ctx) + "），skip");
+                    return true;
+                }
             }
             return doRun(ctx, source);
         }
+    }
+
+    /**
+     * 定时任务的失败熔断是否打开。
+     *
+     * 条件：当天连续失败次数已达上限。
+     * 注意 failCount 在成功时会被清零，所以「昨天失败三次」不会
+     * 影响今天的闹钟 —— 只有当天连续失败才会熔断。
+     */
+    private static boolean failCircuitOpen(Context ctx) {
+        return StateStore.failCount(ctx) >= StateStore.MAX_FAIL;
     }
 
     private static boolean doRun(Context ctx, final int source) {
@@ -113,6 +138,9 @@ public class CalendarUpdater {
                     //   runFull 内部会触发 reboot recovery，进程随即被杀，
                     //   doRun 后面的代码根本执行不到。
                     //   所以凡是「跨进程存活」必须记的账，都放在这个回调里。
+                    //
+                    // ★ 2026-12-28：此标记不再用于「今天要不要执行」的去重
+                    //   （定时任务已改为到点无条件执行），只作审计/显示用。
                     if (source == SRC_SCHEDULED) {
                         StateStore.markScheduledRunToday(ctx);
                         Log.i(TAG, "定时任务完成日已记录(pre-reboot): "
