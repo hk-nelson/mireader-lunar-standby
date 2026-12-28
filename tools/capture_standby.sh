@@ -11,7 +11,7 @@ set -uo pipefail
 
 PREFIX="${1:?用法: capture_standby.sh <输出前缀> [等待秒]}"
 WAIT="${2:-4}"
-SER="29488/00002542"
+SER="${MIREADER_SER:-CHANGE_ME_ADB_SERIAL}"
 ADB=(adb -s "$SER")
 OUTDIR="$(dirname "$PREFIX")"
 mkdir -p "$OUTDIR"

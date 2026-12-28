@@ -27,7 +27,7 @@ import subprocess, time, os, shutil, glob, sys
 import numpy as np
 from PIL import Image
 
-D = os.environ.get("MIREADER_SER", "29488/00002542")
+D = os.environ.get("MIREADER_SER", "CHANGE_ME_ADB_SERIAL")
 
 
 def sh(cmd):

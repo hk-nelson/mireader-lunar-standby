@@ -12,7 +12,7 @@
 #   rollback_fr.sh                 # 默认回退到「方案 A 之前可用状态」
 #
 # 环境变量:
-#   MIREADER_SER   设备序列号（默认 29488/00002542）
+#   MIREADER_SER   设备序列号（默认 CHANGE_ME_ADB_SERIAL，请用环境变量 MIREADER_SER 指定）
 set -uo pipefail
 
 BASE="$HOME/.hermes/mireader"
@@ -20,7 +20,7 @@ BT="$BASE/buildtools"
 SIGN="$BASE/signing"
 BUILDPKG="$HOME/.hermes/scripts/mireader/build_replace_fr2.py"
 REC="$HOME/.hermes/scripts/recovery_run.sh"
-SER="${MIREADER_SER:-29488/00002542}"
+SER="${MIREADER_SER:-CHANGE_ME_ADB_SERIAL}"
 
 # 默认：2026-12-27 方案 A 刷机前的可用状态
 DEFAULT_FR="$BASE/backups/2026-12-27-pre_topbg/framework-res.current.apk"

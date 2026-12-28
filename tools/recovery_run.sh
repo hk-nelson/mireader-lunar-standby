@@ -20,7 +20,7 @@ set -uo pipefail
 
 PKG="${1:?用法: recovery_run.sh <包.zip> [超时秒]}"
 TIMEOUT="${2:-240}"
-SER="${MIREADER_SER:-29488/00002542}"
+SER="${MIREADER_SER:-CHANGE_ME_ADB_SERIAL}"
 ADB=(adb -s "$SER")
 APP_PKG="com.duokan.calendar"
 RECEIVER="$APP_PKG/.InstallPkgReceiver"

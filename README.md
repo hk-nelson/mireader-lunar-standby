@@ -151,16 +151,24 @@ app/
 tools/
   fetch_toolchain.sh              下载 build-tools + android.jar
   build_ota.py                    生成预制 OTA 包
+  build_ota_vdex.py               打包「替换 services.vdex」的 OTA（含回滚包）
+  patch_suspend_text_color.py     息屏日期文字单字节补丁器 + 自检
   render_lunar_standby.py         Mac 端渲染器（视觉基准）
   patch_framework_res.py          Mac 端 framework-res 补丁器
   export_assets.py                从 lunar_python 导出静态数据
   oracle.py                       Python 数据预言机（Java 字段基准）
+  recovery_run.sh                 推包 → recovery → 自动重启
+  grab_dark_frame.py              抓真实息屏暗帧（e-ink）
+  capture_standby.sh              息屏抓帧（shell 版）
+  rollback_fr.sh                  framework-res 一键回退
 docs/
   SIGNING.md                      密钥准备
   DEPLOY.md                       部署与排错
   ARCHITECTURE.md                 架构与原理
   LAYOUT.md                       版式规格
   PITFALLS.md                     踩过的坑（重要）
+  FIX-screensaver-no-reboot.md    息屏闹钟到点不重启的修复
+  FIX-suspend-text-color-cycle.md 息屏日期文字「灰灰灰白」的修复
 reference/images/                 视觉基准与实机效果图
 ```
 
@@ -180,6 +188,51 @@ reference/images/                 视觉基准与实机效果图
 | [docs/NOREBOOT-ROUTE.md](docs/NOREBOOT-ROUTE.md) | 免重启路线：**已判定失败**，悬浮层方案的完整记录（保留作反面参考） |
 | [docs/NOREBOOT-CROSSDAY.md](docs/NOREBOOT-CROSSDAY.md) | 免重启路线：跨天更新机制与真机验收（当时有效，现随路线作废） |
 | [docs/SYSTEM-SUSPEND-MECHANISM.md](docs/SYSTEM-SUSPEND-MECHANISM.md) | **系统息屏壁纸机制梳理**（反汇编还原 + 资源实读 + 新免重启方向） |
+| [docs/FIX-screensaver-no-reboot.md](docs/FIX-screensaver-no-reboot.md) | 「息屏状态闹钟到点不重启」的根因与修复（wakelock + goAsync） |
+| [docs/FIX-suspend-text-color-cycle.md](docs/FIX-suspend-text-color-cycle.md) | **息屏日期文字「灰灰灰白」周期问题**：根因、单字节 dex 补丁、刷入与验收 |
+| [docs/FIX-always-reboot-on-alarm.md](docs/FIX-always-reboot-on-alarm.md) | 「闹钟到点必重启」的行为改动与验证 |
+
+---
+
+## 已解决的系统层问题
+
+本项目除了做「息屏农历日历」，还解决了设备本身的两个系统层缺陷。
+两者都需要改 `/system`，都用 recovery 刷入，都有完整回滚。
+
+| 问题 | 根因 | 解法 | 文档 |
+|---|---|---|---|
+| **息屏状态下闹钟到点不重启** | `UpdateReceiver.onReceive` 起裸线程就 return → Android 8.1 判定 App 空闲 → 进程可回收 → CPU 深度休眠 → **线程被冻结**，直到下次真实唤醒才解冻 | 两道锁：`PARTIAL_WAKE_LOCK` **同步**获取 + `goAsync()` 吊住进程 | [FIX-screensaver-no-reboot.md](docs/FIX-screensaver-no-reboot.md) |
+| **息屏日期文字「灰灰灰白」周期变化** | `PowerManagerService.setCalendarView()` 的 off-by-one：`index <= 2` 判定写成 2，实际应是 3 → 第 4 槽位走硬编码纯白 `0xffffffff` | **单字节 dex 补丁**：只改 `services.vdex` 内 1 字节（`12 20` → `12 30`），odex/art 原封不动 | [FIX-suspend-text-color-cycle.md](docs/FIX-suspend-text-color-cycle.md) |
+
+### 关于第二个问题：为什么是「改 1 字节」而不是「重编整个 services」
+
+```text
+① 目标方法在出厂 ODEX 里标记为 NO CODE → ART 解释执行 dex 字节码
+   → 改 dex 即生效，不需要重编 ARM 机器码
+② 出厂 vdex 内 dex 的 header 校验和本来就不匹配 → ART 不校验它
+   → 原位改 1 字节，不用重算 SHA-1/adler32
+③ art 记录的是 odex 的校验信息，odex 不动 → art 也不用动
+→ 最终只需替换 1 个文件：/system/framework/oat/arm/services.vdex
+```
+
+⚠️ 走过的弯路：用 `dex2oat` 重编虽然能生成**静态自洽**的 odex/vdex/art，
+但全部方法变成 `NO CODE`（出厂约 4300 个方法有机器码），会让 system_server
+几乎全解释执行。**「能生成自洽文件」≠「能刷机」。**
+
+工具：
+
+```bash
+# 单字节补丁器（自带完整性检查）
+python3 tools/patch_suspend_text_color.py services.vdex services.patched.vdex
+python3 tools/patch_suspend_text_color.py --verify services.patched.vdex
+
+# 打包 + 回滚包
+python3 tools/build_ota_vdex.py services.patched.vdex ota_patch_vdex.zip
+python3 tools/build_ota_vdex.py --rollback services.vdex.orig ota_rollback_vdex.zip
+
+# 刷入
+bash tools/recovery_run.sh ota_patch_vdex.zip
+```
 
 ---
 

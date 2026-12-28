@@ -361,10 +361,44 @@ App → IPowerManager.setCustomerWallPaper(path)
 
 实测 `MoguWallPaper.setCustomWallPaper()` 返回 **false**，`/data/mogu` 不可写。
 
-### framework `setCalendarView()` / `LunarCalendarView`
+### ~~framework `setCalendarView()` / `LunarCalendarView`~~ ★ 这条结论已被推翻
 
-当前固件里 `setCalendarView()` 是**死代码**（四个正常轮换分支都绕过它）；
-`LunarCalendarView` 输出的是**多看熊猫启动页海报**，不是月历。
+> ⚠️ **2026-12-29 更正**：原判断「`setCalendarView()` 是死代码（四个正常轮换分支都绕过它）」**是错的**。
+> 用设备自带 `oatdump` 导出出厂 ODEX 后能找到**真实的 `invoke-direct` 调用点**：
+>
+> ```text
+> PowerManagerService.showSuspendLogo()
+>     index = mCurrentWallpaperIndex % 4
+>     → invoke-direct {this, v0(=0), v1(=index)}, setCalendarView
+> ```
+>
+> 它不是死代码，而是**「灰灰灰白」周期问题的根因所在**（off-by-one）。
+> 详见 [FIX-suspend-text-color-cycle.md](FIX-suspend-text-color-cycle.md)。
+>
+> **教训**：用 `dexdump`/反编译判断「是否被调用」容易漏判 —— quickened dex
+> 的指令流不完整。**判断可达性要靠 `oatdump` 扫 `invoke-*` 引用**，
+> 或者直接实机验证。
+
+`LunarCalendarView` 输出的是**多看熊猫启动页海报**、不是月历 —— 这部分仍然成立。
+
+### ★★ 判断「某段代码是否真的没被调用」，别只靠反编译
+
+```text
+✗ jadx / dexdump 读 quickened dex 会漏指令 → 可能误判为「死代码」
+✓ oatdump 扫 invoke-direct / invoke-virtual 引用 → 才靠谱
+✓ 最强：实机验证
+```
+
+设备自带工具：
+
+```bash
+adb shell "/system/bin/oatdump --oat-file=/system/framework/oat/arm/services.odex" \
+  > /data/local/tmp/svc_oat.txt
+# 再 grep 方法名与调用点
+```
+
+> 本次就是因为只看反编译输出，误判了 `setCalendarView()` 是死代码，
+> 白白绕了一整圈「资源层能不能改」的弯路。
 
 ---
 
@@ -818,3 +852,90 @@ framework-res 资源比对 + dumpsys 图层确认 + 用户肉眼验收
 ```
 
 抓不到帧是这个 ROM 的合成路径特性，不是故障。
+
+---
+
+## 21. ★★ 改 `system_server` 的 dex：先问「能不能只改 1 个字节」
+
+改 `/system/framework/oat/arm/services.*` 时，**第一反应往往是「重编整个文件」**。
+在 Android 8.1 上这通常是错的做法。
+
+### 判断三连（按顺序问）
+
+```text
+① 目标方法在出厂 ODEX 里是不是 NO CODE？
+   → 是：ART 解释执行 dex 字节码 → 改 dex 即生效，不用碰机器码
+   → 否：改了 dex 但机器码还在 → 补丁不生效，必须重编
+
+② dex 头 checksum / signature 本来就匹配吗？
+   → 不匹配（quickened 残留）且设备能正常跑 → ART 不校验
+     → 原位改字节，不用重算 SHA-1/adler32
+   → 匹配 → 必须重算，否则 dex2oat 报 "Bad checksum"
+
+③ 谁记录了校验值？
+   → oatdump 看 OatDexFile.checksum；对比 art 里的字段
+   → 目标文件不动 → 依赖它的文件也不用动
+```
+
+本机（virgo_perf1 / Android 8.1）三条全中，最终只换了 **1 个文件、1 个字节**：
+
+```text
+/system/framework/oat/arm/services.vdex   ← 只改这个
+/system/framework/oat/arm/services.odex   ← 原封不动
+/system/framework/oat/arm/services.art    ← 原封不动
+```
+
+### ★★「静态自洽」不等于「能刷机」
+
+用设备 `dex2oat` 重编三件套，checksum 链全对、ART 也能正常打开 —— 但：
+
+```text
+新编 odex：33416 个方法全部 NO CODE
+出厂 odex：约 4300 个方法有机器码，29095 个 NO CODE
+```
+
+刷进去会让 system_server **几乎全解释执行**。
+
+**审计编译产物必看指标**：方法代码状态分布（有多少 `NO CODE`），
+而不只是校验和是否闭合。
+
+> 顺带说明：`dex2oat` 编译 quickened dex 会刷一堆
+> `Verification error ... opcode only expected at runtime` —— **是警告，编译仍成功**。
+> 但产物可能因此退化成全解释执行。
+
+### ★ ART 的校验和策略：看 libart.so 的消息字符串
+
+```bash
+adb pull /system/lib/libart.so /tmp/libart.so
+strings /tmp/libart.so | grep -i checksum
+```
+
+实测输出（Android 8.1）：
+
+```text
+"Ignoring bad checksum (%08x, expected %08x)"   ← ART 加载 vdex 内 dex：宽容
+"Bad checksum (%08x, expected %08x)"             ← dex2oat：严格
+```
+
+**两条路径不同**。别把 dex2oat 的严格假设套到 ART 运行时上。
+
+### ★ 改 vdex 时的完整性自检（每次必跑）
+
+```text
+✓ 文件长度不变
+✓ 差异字节数 == 预期值（这里是 1）
+✓ vdex header 未改动
+✓ quickening / verifier_deps 区未改动
+```
+
+任一项不过 → **中止，不写文件**。
+
+### ★ 刷 system_server 文件前的备份要求
+
+```text
+① 本地留原件（单文件级，不是整分区）—— md5 记进 README
+② OTA 脚本内先备份到 /cache/mib/（持久 ext4，不是重启即清的 tmpfs）
+③ 准备反向回滚包（同脚本改几行即可）
+④ 刷完立刻验：system_server 存活 + 无 FATAL + 无 checksum 错误
+```
+

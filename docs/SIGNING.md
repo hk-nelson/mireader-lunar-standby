@@ -145,3 +145,26 @@ build/
 ```
 
 如果你 fork 之后在项目目录里放了密钥，确认 `git status` 是干净的。
+
+---
+
+## 附：替换 `services.vdex` 用的 OTA 包（`tools/build_ota_vdex.py`）
+
+修息屏日期文字「灰灰灰白」问题需要打一个 recovery 可装的 OTA 包。
+它与 App 自带的 `ota_update.zip` 是**两套东西**，签名材料也不同。
+
+| 文件 | 用途 | 从哪来 |
+|---|---|---|
+| `deps/dump-kernel-reference.zip` | 提供 `update-binary`（recovery 侧执行器） | 第三方 recovery 打包工具的参考包 |
+| `deps/device-ota.pem` | 设备 OTA 证书 | `docs/SIGNING.md` 里的 device 证书 |
+| `deps/public-aosp-testkey.pem` | AOSP 公开测试密钥（签 OTA） | AOSP 公开 testkey |
+
+**这三项都不入库**（`.gitignore` 已排除 `*.pem` / `*.p12` 等）。
+放在 `$MIREADER_HOME/deps/` 下即可，脚本会自动探测：
+
+```bash
+export MIREADER_HOME=~/.hermes/mireader
+python3 tools/build_ota_vdex.py services.patched.vdex ota_patch_vdex.zip
+```
+
+产物与 App 侧的 `ota_update.zip` 一样，交给 `tools/recovery_run.sh` 刷入。
