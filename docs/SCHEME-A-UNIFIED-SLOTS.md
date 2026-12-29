@@ -1,7 +1,33 @@
 # 方案 A：统一息屏壁纸资源族（消除第4次周期性亮度差异）
 
 日期：2026-12-28
-状态：**补丁件已构建并通过静态校验，等待设备连接后部署 + 实机验证**
+
+> ## ⚠️ 本方案已被【单字节 dex 补丁】取代，勿再执行
+>
+> **状态（2026-12-29 更新）**：✅ 已实施并完成实机验证。
+>
+> ```text
+> 实际采用的方案：patch services.vdex 里的 dex 字节码
+>   const/4 v0, #+2  (12 20)  →  const/4 v0, #+3  (12 30)
+>   使 if-le 恒成立 → index 0/1/2/3 全部走灰色分支
+>
+> 设备端 services.vdex md5 = 8a472d51214c21ba73aaf37f83fc55b2
+> 原版（未打补丁）md5      = 88c77c4ecf0c164fc342acd58b425e25
+> ```
+>
+> **为什么不用方案 A（替换 framework-res 里 4 张 photo）**：
+>
+> ```text
+> ① 浅色分支的 0xffffffff 是【硬编码常量】，不是资源 → 换资源根本改不到它
+> ② 改 framework-res 要动整个资源表，体积大、回退成本高、且影响面广
+> ③ dex 字节码补丁只改 1 个字节，指令长度不变（所有偏移表仍有效），
+>    不动 odex/art，校验链不变
+> ```
+>
+> **本文档保留为研究记录**（机制分析过程有参考价值），
+> 但第 6 节「部署步骤」**已过期，不要照做**。
+> 现行工具是 `tools/patch_suspend_text_color.py` + `tools/build_ota_vdex.py`，
+> 见 [`FIX-suspend-text-color-cycle.md`](FIX-suspend-text-color-cycle.md)。
 
 ---
 
@@ -151,6 +177,11 @@ recovery 包内 new_fr.apk md5 = 签名件 md5 = 827e304fd8b130df81d45f6535b06bb
 并能量化（平均差/最大差/不同像素数/百分比）。
 
 ## 6. 待办（设备连接后）
+
+> ⚠️ **本节已过期，勿照做。**
+> 灰度补丁已于 2026-12-29 刷入并完成实机验证（设备端 md5 `8a472d51…`）。
+> 本节列的是方案 A（换 framework-res）的部署步骤，已被单字节 dex 补丁取代。
+> 需要重新部署请用 `tools/rollback.sh patch` 或 `tools/patch_suspend_text_color.py`。
 
 1. `bash ~/.hermes/mireader/scripts/deploy_schemeA.sh`
    → recovery 安装，自动重启回 Android（约 70~90 秒）
