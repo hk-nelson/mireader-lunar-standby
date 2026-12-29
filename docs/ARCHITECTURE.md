@@ -227,6 +227,54 @@ recovery 安装 + 重启         约 90 秒
 
 ---
 
+## 工具
+
+### 构建与部署
+
+| 脚本 | 用途 |
+|---|---|
+| `tools/fetch_toolchain.sh` | 下载 aapt / d8 / zipalign / apksigner 与 android.jar |
+| `tools/build_ota.py` | 打包 recovery 安装的 OTA |
+| `tools/build_ota_asset.py` | 重新打包 App assets 里的 `ota_update.zip` |
+| `tools/build_ota_vdex.py` | 打包灰度补丁用的 services.vdex OTA |
+| `tools/patch_framework_res.py` | 把生成的 PNG 写进 framework-res.apk 的息屏资源 |
+| `tools/patch_suspend_text_color.py` | 修复息屏日期文字「灰灰灰白」周期跳变（单字节 dex 补丁） |
+| `tools/recovery_run.sh` | 在 recovery 中自动执行 update 包并重启回系统 |
+| `tools/rollback_fr.sh` | 把 framework-res.apk 回退到指定版本 |
+| `tools/rollback.sh` | 分层回退：`check` / `apk` / `state` / `patch` / `full` / `dryrun` |
+
+### 图片
+
+| 脚本 | 用途 |
+|---|---|
+| `tools/make_wallpaper.py` | 照片 → 息屏壁纸（裁切 + 增强 + 16 级灰量化） |
+| `tools/render_lunar_standby.py` | 农历版面的 PNG 生成器（一代 758×1024 设计版，用于版面参考） |
+| `tools/render_ui_preview.py` | 按真实 dp 渲染设置页效果图 |
+| `tools/capture_standby.sh` | 抓取真实息屏画面（screenrecord → ffmpeg 抽帧） |
+
+### 验证
+
+| 脚本 | 用途 |
+|---|---|
+| `tools/verify_apk_meta.sh` | APK 版本号 / 签名指纹 / label / 包名 |
+| `tools/verify_preview_gray.py` | 检查预览图的 16 级灰量化 |
+| `tools/verify_sample_photos.py` | 检查三张原厂样张 |
+| `tools/verify_ui_scheme_b.py` | 设置页结构与配色静态检查 |
+| `tools/verify_wallpaper_switch.py` | 壁纸种类切换链路静态检查 |
+| `tools/verify_bugfix_20261229.py` | 回归检查（覆盖一批已修复缺陷） |
+| `tools/run_acceptance.sh` | 真机验收驱动脚本 |
+
+静态检查全部可离线运行：
+
+```bash
+python3 tools/verify_bugfix_20261229.py
+python3 tools/verify_ui_scheme_b.py
+python3 tools/verify_wallpaper_switch.py
+python3 tools/verify_sample_photos.py
+```
+
+---
+
 ## 设置页设计
 
 白底黑字，参照 Android Settings 的 category 分区与信息层级。
