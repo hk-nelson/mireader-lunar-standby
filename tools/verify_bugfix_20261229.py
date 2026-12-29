@@ -422,6 +422,20 @@ if os.path.exists(_pit):
     check('PITFALLS「免重启也必须排每日闹钟」已标作废',
           '已作废' in _pit_c)
 
+# --- L1 日历路径也必须做 16 级灰量化（2026-12-29 实测发现） ---
+_ws = os.path.join(ROOT, 'app', 'src', 'com', 'duokan', 'calendar', 'WallpaperSource.java')
+if os.path.exists(_ws):
+    _ws_c = strip_comments(open(_ws, encoding='utf-8').read())
+    if 'public static Bitmap build(Context ctx)' in _ws_c:
+        _seg3 = _ws_c.split('public static Bitmap build(Context ctx)')[1][:1400]
+        check('日历路径也量化到 16 级灰',
+              'DarkCalendarBuilder.build(ctx)' in _seg3
+              and 'quantizeGray' in _seg3)
+    else:
+        check('日历路径也量化到 16 级灰', False)
+    check('照片路径仍量化',
+          'buildPhoto' in _ws_c and 'quantizeGray(scaled)' in _ws_c)
+
 print()
 print('=' * 60)
 for d in PASS:

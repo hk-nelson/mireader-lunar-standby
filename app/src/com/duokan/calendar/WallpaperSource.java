@@ -81,7 +81,18 @@ public class WallpaperSource {
             // 照片不可用时回落到日历 —— 保证不会因为开关指错而白屏/变砖
             Log.w(TAG, "photo mode but no usable photo, fallback to calendar");
         }
-        return DarkCalendarBuilder.build(ctx);
+        // 日历壁纸同样要量化到 16 级灰。
+        //
+        // ★ 2026-12-29 实测发现并修复：
+        //   原来日历路径直接返回 DarkCalendarBuilder.build(ctx)，
+        //   **没有做 16 级量化** → 生成的 PNG 有 234 级灰，
+        //   在只有 16 级灰阶的 e-ink 上会出现色阶断层（一片片脏斑）。
+        //   照片路径有量化（buildPhoto 里调 quantizeGray），
+        //   日历路径漏了 —— 而日历是正式版的默认路径。
+        //   修复：两条路径统一走 quantizeGray。
+        Bitmap cal = DarkCalendarBuilder.build(ctx);
+        if (cal == null) return null;
+        return quantizeGray(cal);
     }
 
     // -----------------------------------------------------------------
