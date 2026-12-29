@@ -104,7 +104,8 @@ s_preflight() {
 
   # 4. 本机静态检查
   say "  静态检查"
-  for t in verify_bugfix_20261229 verify_ui_scheme_b verify_wallpaper_switch; do
+  for t in verify_bugfix_20261229 verify_ui_scheme_b verify_wallpaper_switch \
+           verify_sample_photos; do
     local r
     r="$(python3 "$PROJ/tools/$t.py" 2>&1 | grep -oE '[0-9]+ / [0-9]+ 通过' | tail -1)"
     if [ -n "$r" ]; then ok "$t: $r"; else err "$t 失败"; fi
@@ -278,23 +279,37 @@ s_s6_photo() {
   step s6 "照片壁纸"
   require_device
 
-  say "  放一张测试照片"
-  local sample
-  # 样本照片来源：环境变量 > 输出目录 > 项目 build 目录 > 常见图片目录
-  sample="$(find ${MIREADER_SAMPLE_PHOTO:+"$MIREADER_SAMPLE_PHOTO"} \
-           "$OUT" "$PROJ/build" \
-           "$HOME/Pictures" "$HOME/Desktop" "$HOME/Downloads" \
-           -maxdepth 2 \( -iname '*.jpg' -o -iname '*.jpeg' -o -iname '*.png' \) \
-           2>/dev/null | head -1)"
-  if [ -z "$sample" ]; then
-    warn "没找到样本照片。手动推一张："
-    warn "  adb push <照片路径> /sdcard/MireaderWallpaper/"
-    return 1
+  # 优先用仓库自带的样本（原厂壁纸，无隐私问题）
+  local SAMPLES="$PROJ/assets/sample-photos"
+  if [ -d "$SAMPLES" ]; then
+    say "  推送仓库自带样本照片（原厂壁纸）"
+    adbx shell mkdir -p /sdcard/MireaderWallpaper
+    local f
+    for f in "$SAMPLES"/*.png "$SAMPLES"/*.jpg; do
+      [ -f "$f" ] || continue
+      adbx push "$f" /sdcard/MireaderWallpaper/ | sed 's/^/    /'
+    done
+    adbx shell ls -l /sdcard/MireaderWallpaper/ | tee "$OUT/s6/ls.txt"
+    ok "已推送 $(ls "$SAMPLES" | wc -l | tr -d ' ') 张"
+    say "  覆盖场景："
+    say "    stock-01-panda-ink.png        竖构图 · 纯黑白灰水墨"
+    say "    stock-02-universe-color.png   竖构图 · 带彩色（测转灰）"
+    say "    stock-03-panda-landscape.png  横构图 · 测 center-crop"
+  else
+    warn "仓库里没有样本照片，用外部样本"
+    local sample
+    sample="$(find ${MIREADER_SAMPLE_PHOTO:+"$MIREADER_SAMPLE_PHOTO"} \
+             "$OUT" "$HOME/Pictures" "$HOME/Desktop" "$HOME/Downloads" \
+             -maxdepth 2 \( -iname '*.jpg' -o -iname '*.jpeg' -o -iname '*.png' \) \
+             2>/dev/null | head -1)"
+    if [ -z "$sample" ]; then
+      warn "没找到样本照片。手动推一张："
+      warn "  adb push <照片路径> /sdcard/MireaderWallpaper/"
+      return 1
+    fi
+    adbx shell mkdir -p /sdcard/MireaderWallpaper
+    adbx push "$sample" /sdcard/MireaderWallpaper/ | tee "$OUT/s6/push.log"
   fi
-  ok "用 $sample"
-  adbx shell mkdir -p /sdcard/MireaderWallpaper
-  adbx push "$sample" /sdcard/MireaderWallpaper/ | tee "$OUT/s6/push.log"
-  adbx shell ls -l /sdcard/MireaderWallpaper/ | tee "$OUT/s6/ls.txt"
 
   cat <<'EOF'
 
@@ -302,8 +317,12 @@ s_s6_photo() {
   [ ] 「当前壁纸」显示照片文件名
   [ ] 点「立即重启」后，息屏是照片的灰阶版
   [ ] 竖构图照片不拉伸变形（center-crop）
-  [ ] EXIF 方向正确（竖拍照片不横倒）
+  [ ] 彩色照片转成了纯黑白灰（看宇宙那张）
+  [ ] 横构图照片主体没被裁掉一半（看第三张）
   [ ] 画面是 16 级灰，不是彩色
+
+  ★ EXIF 方向测试：仓库样本都无 EXIF 方向信息。
+    要测竖拍照片方向正确，需手动推一张带 EXIF 的竖拍照片。
 
 EOF
   ask "  核对通过了吗？" || { warn "跳过"; return 1; }

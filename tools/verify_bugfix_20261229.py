@@ -159,8 +159,15 @@ check('showTimePicker 不再重复调 scheduleDaily',
 
 print()
 print('=== H. 实测工具链完整性 ===')
-for fn in ['run_acceptance.sh', 'verify_apk_meta.sh', 'verify_preview_gray.py']:
+for fn in ['run_acceptance.sh', 'verify_apk_meta.sh', 'verify_preview_gray.py',
+           'preview_photo_pipeline.py', 'verify_sample_photos.py']:
     check(f'{fn} 存在', os.path.exists(os.path.join(ROOT, 'tools', fn)))
+
+# 样本照片必须齐全（随仓库分发，实测 s6 要用）
+sp = os.path.join(ROOT, 'assets', 'sample-photos')
+for fn in ['stock-01-panda-ink.png', 'stock-02-universe-color.png',
+           'stock-03-panda-landscape.png']:
+    check(f'样本照片 {fn} 存在', os.path.exists(os.path.join(sp, fn)))
 
 # 所有 .sh 必须语法正确（bash -n），且不能有 $VAR 紧跟中文标点
 sh_files = []
