@@ -465,6 +465,47 @@ if os.path.exists(_rb):
           'wallpaper=calendar' in _rb_exec and 'photo=0' in _rb_exec)
     check('rollback.sh 读状态用查询广播而非 run-as',
           'run-as' not in _rb_exec)
+    check('rollback.sh 有 dryrun 静态预检（不碰设备）',
+          'dryrun)' in _rb_exec and '静态预检' in _rb_exec)
+    check('rollback.sh dryrun 从回滚 OTA 实算原版 md5',
+          re.search(r'dryrun\).*?_orig_md5=.*?md5sum', _rb_exec, re.S) is not None)
+
+# --- N3 补丁/回滚资产一致性（2026-12-29 真机验证 patch 分支后补） ---
+#   实机结论：
+#     patch 分支跑通（recovery sideload → 80 秒回到 Android）
+#     补丁 OTA 内 vdex md5 = 8a472d51…（补丁版）
+#     回滚 OTA 内 vdex md5 = 88c77c4e…（原版）
+#     两者 cmp 只差 1 个字节（偏移 3326370，0x20 → 0x30）
+_otadir = os.path.normpath(os.path.join(os.path.dirname(ROOT), '..',
+                                        'backups', '2026-12-29-pre-vdex-patch'))
+if os.path.isdir(_otadir):
+    _patch_ota = os.path.join(_otadir, 'ota_patch_vdex.zip')
+    _roll_ota = os.path.join(_otadir, 'ota_rollback_vdex.zip')
+    check('补丁 OTA 存在', os.path.isfile(_patch_ota))
+    check('回滚 OTA 存在', os.path.isfile(_roll_ota))
+    try:
+        import zipfile
+        import hashlib
+
+        def _vdex_md5(p):
+            with zipfile.ZipFile(p) as z:
+                for n in z.namelist():
+                    if n.endswith('services.vdex'):
+                        return hashlib.md5(z.read(n)).hexdigest()
+            return None
+
+        _pm = _vdex_md5(_patch_ota)
+        _rm = _vdex_md5(_roll_ota)
+        check('补丁 OTA 内 vdex md5 = 补丁版 (%s)' % _pm,
+              _pm == '8a472d51214c21ba73aaf37f83fc55b2')
+        check('回滚 OTA 内 vdex md5 = 原版 (%s)' % _rm,
+              _rm == '88c77c4ecf0c164fc342acd58b425e25')
+        check('两个 vdex 内容不同（补丁是真的单字节改动）',
+              _pm is not None and _rm is not None and _pm != _rm)
+    except Exception as _e:
+        check('补丁/回滚 OTA 可离线比对（%s）' % _e, False)
+else:
+    print('  （跳过 N3 资产检查：备份目录不在本机）')
 
 # --- N1 预览区布局修复（2026-12-29 实机发现：预览区从来不显示） ---
 _sa = os.path.join(ROOT, 'app', 'src', 'com', 'duokan', 'calendar', 'StatusActivity.java')

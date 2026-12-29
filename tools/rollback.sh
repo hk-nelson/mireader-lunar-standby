@@ -387,11 +387,43 @@ case "${1:-check}" in
   full)  do_full ;;
   patch) do_patch ;;
   check) show_state ;;
-  *)     say "用法: $0 {check|apk|state|full|patch}"
+  dryrun)
+    # ★ 2026-12-29 新增：破坏性分支的【静态预检】。
+    #   只检查资产齐不齐、MD5 对不对得上、设备在不在线，
+    #   一步都不碰设备 —— 用来在真跑之前确认「这条路走得通」。
+    #   真正执行仍需显式敲 full / patch 并二次确认。
+    say "==> 破坏性分支静态预检（不碰设备）"
+    for f in "$ROLLBACK_OTA" "$PATCH_OTA" "$RECOVERY_RUN"; do
+      if [ -f "$f" ]; then
+        say "  ✅ 存在: $f"
+      else
+        say "  ❌ 缺失: $f"
+      fi
+    done
+    say ""
+    say "  设备上 vdex md5 : $(device_vdex_md5 "$(find_serial 2>/dev/null || echo '')")"
+    say "  补丁版预期 md5  : $PATCHED_VDEX_MD5"
+    # 从回滚 OTA 里直接解出原版 vdex 算 md5 —— 比记一个常量可靠
+    _orig_md5="(未取到)"
+    _tmp="$(mktemp -d 2>/dev/null || echo /tmp/rb_dry_$$)"
+    mkdir -p "$_tmp" 2>/dev/null
+    if [ -f "$ROLLBACK_OTA" ] && unzip -o -q "$ROLLBACK_OTA" -d "$_tmp" 2>/dev/null; then
+      _f="$(find "$_tmp" -name services.vdex | head -1)"
+      [ -n "$_f" ] && _orig_md5="$(md5sum "$_f" | awk '{print $1}')"
+    fi
+    say "  原版预期 md5    : $_orig_md5"
+    rm -rf "$_tmp" 2>/dev/null
+    say ""
+    say "  真正执行："
+    say "    $0 patch   重刷灰度补丁（不改变现状）"
+    say "    $0 full    换回原版 vdex（★ 会抹掉灰度补丁）"
+    ;;
+  *)     say "用法: $0 {check|apk|state|full|patch|dryrun}"
          say ""
          say "  apk    仅回退设备端 App（保留 vdex 灰度补丁）"
          say "  state  清空 App 状态"
          say "  full   完整回退（App + vdex 原版）★ 会抹掉灰度补丁"
          say "  patch  重刷灰度补丁（full 之后的反向操作）"
+         say "  dryrun 破坏性分支的静态预检（不碰设备）"
          exit 1 ;;
 esac
