@@ -266,6 +266,23 @@ App 界面里有开关，默认是 **重启（方案 A）**。
 厂商 `setCustomerWallPaper`（`showCustomWallPaper()` 恒 false）、
 运行时重载 framework 资源（Android 8.1 无 `updateResourcesForPath`）。
 
+### 下一条路线：路线丙（LSPosed hook 原生息屏链）
+
+不另建显示链，而是**接管系统自己那条链** —— 在 `system_server` 内 hook
+`android.widget.LunarCalendarView` 构造函数，用 `setImageBitmap()` 换掉静态资源。
+
+```text
+Root（Magisk patch 自己的 boot）
+  → LSPosed（作用域 Android Framework）
+  → hook LunarCalendarView.<init>(Context,Z,I,Z)
+  → 读 /data/system/epd-wallpaper/images/*.png
+  → setImageBitmap → 原生 SuspendLogo 链显示 → E Ink 提交
+```
+
+**有同设备同固件的第三方实机先例**（`virgo-perf1` / `20220615-182206`），
+本机 dex 解析确认 hook 签名一致。方案见
+[`docs/ROUTE-C-LSPOSED-HOOK.md`](docs/ROUTE-C-LSPOSED-HOOK.md)。
+
 > 免重启模式**不模拟**系统的壁纸轮换（`photo5..8` 索引），
 > 也不覆盖横屏资源。方案 A 更稳，推荐日常使用。
 
