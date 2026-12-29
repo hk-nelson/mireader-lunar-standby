@@ -10,6 +10,7 @@
 退出码 0 = 全部通过。
 """
 import os
+import subprocess
 import re
 import sys
 
@@ -155,6 +156,40 @@ m = re.search(r'private void showTimePicker.*?\n    \}\n', sa_code, re.S)
 blk = m.group(0) if m else ''
 check('showTimePicker 不再重复调 scheduleDaily',
       blk.count('scheduleDaily') == 0)
+
+print()
+print('=== H. 实测工具链完整性 ===')
+for fn in ['run_acceptance.sh', 'verify_apk_meta.sh', 'verify_preview_gray.py']:
+    check(f'{fn} 存在', os.path.exists(os.path.join(ROOT, 'tools', fn)))
+
+# 所有 .sh 必须语法正确（bash -n），且不能有 $VAR 紧跟中文标点
+sh_files = []
+for root, dirs, files in os.walk(os.path.join(ROOT, 'tools')):
+    for f in files:
+        if f.endswith('.sh'):
+            sh_files.append(os.path.join(root, f))
+
+bad_syntax = []
+bad_var = []
+var_rx = re.compile(r'\$[A-Za-z_][A-Za-z0-9_]*[^\x00-\x7f]')
+for f in sh_files:
+    r = subprocess.run(['bash', '-n', f], capture_output=True, text=True)
+    if r.returncode != 0:
+        bad_syntax.append(os.path.basename(f))
+    try:
+        txt = io.open(f, encoding='utf-8').read()
+    except Exception:
+        continue
+    for i, l in enumerate(txt.split('\n'), 1):
+        if var_rx.search(l):
+            bad_var.append(f'{os.path.basename(f)}:{i}')
+
+check(f'所有 .sh 语法正确（{len(sh_files)} 个）', not bad_syntax)
+check('无 $VAR 紧跟中文标点', not bad_var)
+if bad_syntax:
+    print('   语法错误:', bad_syntax)
+if bad_var:
+    print('   变量名被吞:', bad_var)
 
 print()
 print('=' * 60)
