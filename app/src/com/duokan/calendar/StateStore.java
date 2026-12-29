@@ -2,6 +2,7 @@ package com.duokan.calendar;
 
 import android.content.Context;
 import android.content.SharedPreferences;
+import android.util.Log;
 
 import java.text.SimpleDateFormat;
 import java.util.Date;
@@ -16,6 +17,8 @@ import java.util.Locale;
 public class StateStore {
 
     private static final String PREF = "calendar_state";
+
+    private static final String TAG = "StateStore";
     private static final String KEY_LAST_UPDATE_DAY = "last_update_day";
     /**
      * 「定时任务专用」的完成日标记（2026-12-27）。
@@ -633,7 +636,15 @@ public class StateStore {
                 .putInt(KEY_UPDATE_HOUR, hour)
                 .putInt(KEY_UPDATE_MINUTE, minute)
                 .commit();
-        CalendarUpdater.scheduleDaily(ctx, hour, minute);
+        // ★ 2026-12-29 路线决策修正（老大明确要求）：
+        //   「免重启模式跟闹钟无关」→ 免重启模式下改了更新时刻
+        //   也不该排闹钟（排了也没人用，因为免重启不靠闹钟更新）。
+        //   → 只在重启模式下排。
+        if (isNorebootMode(ctx)) {
+            Log.i(TAG, "免重启模式：不排每日闹钟（更新时刻已保存但不生效）");
+        } else {
+            CalendarUpdater.scheduleDaily(ctx, hour, minute);
+        }
     }
 
     // ---------------- 显示模式开关（重启 / 免重启）----------------

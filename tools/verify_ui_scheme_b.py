@@ -56,7 +56,7 @@ check("分段选中态会刷新", "updateValues" in act)
 
 print()
 print("=== C. ★ 闹钟入口必须在界面上 ===")
-check("有「每日闹钟」这一行", '"每日闹钟"' in act)
+check("有「重启闹钟」这一行", '"重启闹钟"' in act)
 check("闹钟行可点击 → 时间选择器", "showTimePicker" in act)
 check("调用 TimePickerDialog", "TimePickerDialog" in act)
 check("写回 StateStore.setUpdateTime", "StateStore.setUpdateTime" in act)

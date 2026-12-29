@@ -55,36 +55,46 @@ public class BootReceiver extends BroadcastReceiver {
 
         final Context appCtx = ctx.getApplicationContext();
 
-        // ★ 设备重启后 AlarmManager 里的闹钟全部被清空，
-        //   必须在开机时重新排一次，否则第二天不会再触发。
-        //   两种模式都需要（两条链共用同一条 AlarmManager 入口）。
-        try {
-            CalendarUpdater.scheduleDaily(ctx);
-        } catch (Throwable t) {
-            Log.e(TAG, "排每日闹钟失败", t);
-        }
-
         if (StateStore.isNorebootMode(appCtx)) {
-            // ---------- 免重启模式（路线丙）：只排闹钟，不补更 ----------
+            // ---------- 免重启模式（路线丙）：不排闹钟、不补更 ----------
             //
-            // ★ 路线丙不需要常驻服务（旧路线的悬浮层已删除）。
-            //   换图由系统链内的 LSPosed hook 接管，与 App 进程存活无关。
-            //   补更也不需要 —— 免重启链不做 recovery 重启，
-            //   没必要在开机时主动生成 PNG；
-            //   下一次正常息屏时 hook 会读到当前运行时目录里的图。
-            Log.i(TAG, "免重启模式（路线丙）：已排每日闹钟，不拉常驻服务、不补更");
+            // ★ 2026-12-29 路线决策修正（老大明确要求）：
+            //   「免重启模式跟闹钟无关」。
+            //
+            //   理由：
+            //   - 换图由系统链内的 LSPosed hook 接管（路线丙模块），
+            //     每日跨日更新也由模块负责，不依赖本 App 的闹钟；
+            //   - App 排了闹钟会被系统反复拉起进程，徒增功耗；
+            //     且每次触发都要 root 拷贝一次，
+            //     设备未 Root 时全是白跑、白刷日志。
+            //
+            //   这里还要【取消】可能已存在的闹钟 ——
+            //   用户从重启模式切到免重启模式后，
+            //   闹钟必须真的停掉，否则界面显示与实际行为不一致。
+            try {
+                CalendarUpdater.cancelDaily(ctx);
+            } catch (Throwable t) {
+                Log.e(TAG, "取消每日闹钟失败", t);
+            }
+            Log.i(TAG, "免重启模式（路线丙）：不排每日闹钟、不拉常驻服务、不补更");
             return;
         }
 
         // ---------- 重启模式：闹钟 + 补更，不拉常驻服务 ----------
+        //
+        // ★ 设备重启后 AlarmManager 里的闹钟全部被清空，
+        //   必须在开机时重新排一次，否则第二天不会再触发。
         try {
-            // ★ 设备重启后 AlarmManager 里的闹钟全部被清空，
-            //   必须在开机时重新排一次，否则第二天不会再触发。
             CalendarUpdater.scheduleDaily(ctx);
         } catch (Throwable t) {
             Log.e(TAG, "排每日闹钟失败", t);
         }
 
+        // ★ 2026-12-29 修 BUG：删除了重复的 scheduleDaily 调用。
+        //   闹钟已在上面统一排过一次（两种模式都需要），
+        //   原来这里又排了一次 —— 重复排虽不致命（同一 PendingIntent 覆盖），
+        //   但白白多做一次 IO 和一次 SharedPreferences 写。
+        //
         // ★ 2026-12-29 修 BUG：MY_PACKAGE_REPLACED（装/升级本 App）
         //   不应该触发「开机补更」—— 补更的语义是「设备重启后，
         //   定时任务该跑而没跑上的补偿」，只适用于真正的开机。

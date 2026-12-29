@@ -108,9 +108,21 @@ public class UpdateReceiver extends BroadcastReceiver {
         //   AlarmManager 里的闹钟会全部清空。若这一步放在后台线程里，
         //   而线程恰好在休眠中被冻住，明天就再也不会自动触发了。
         //   同步执行只要几毫秒，且这一步失败也不影响本次更新。
+        //
+        // ★ 2026-12-29 路线决策修正（老大明确要求）：
+        //   「免重启模式跟闹钟无关」。
+        //   → 只有重启模式才重排。免重启模式下这里要【取消】闹钟，
+        //     因为免重启模式本来就不该有闹钟在跑；
+        //     若因历史遗留还挂着（用户先前在重启模式排过），
+        //     顺手续掉，避免触发一次无意义的 root 拷贝。
         // ==========================================================
         try {
-            CalendarUpdater.rearmNextDay(appCtx);
+            if (StateStore.isNorebootMode(appCtx)) {
+                CalendarUpdater.cancelDaily(appCtx);
+                Log.i(TAG, "免重启模式：不重排每日闹钟，已确保取消");
+            } else {
+                CalendarUpdater.rearmNextDay(appCtx);
+            }
         } catch (Throwable t) {
             Log.e(TAG, "rearmNextDay failed", t);
         }

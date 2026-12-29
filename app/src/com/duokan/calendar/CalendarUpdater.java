@@ -250,19 +250,31 @@ public class CalendarUpdater {
     /**
      * 按当前启用模式决定要不要排闹钟。
      *
-     * ★ 2026-12-29 路线决策：两种模式【都排】闹钟。
+     * ★ 2026-12-29 路线决策修正（老大明确要求）：
+     *   「免重启模式跟闹钟无关」。
      *
-     *   两条链共用同一条 AlarmManager → UpdateReceiver 入口，
-     *   由 UpdateReceiver 按启用模式分流到：
-     *     重启模式 → CalendarUpdater.runFull → recovery + 重启
-     *     免重启模式 → RouteCUpdater.run → 写运行时目录，不重启
+     *   只有【重启模式】才排每日闹钟：
+     *     重启模式 → 闹钟 → UpdateReceiver → CalendarUpdater.runFull
+     *              → recovery + 重启（必须靠闹钟驱动，
+     *                因为 recovery 重启必须有人发起）
      *
-     *   好处是不依赖进程常驻 —— 闹钟由系统持有，到点系统会拉起进程。
-     *   （旧的免重启实现靠常驻服务 poll 跨天，进程被杀就断了，
-     *     这也是旧路线要额外维护常驻服务的原因；路线丙不需要。）
+     *   免重启模式【不排闹钟】：
+     *     - 换图由路线丙模块在系统链内接管（LSPosed hook），
+     *       不依赖本 App 的闹钟；
+     *     - 每日跨日更新由模块自己负责（见路线丙设计：
+     *       模块在午夜附近重建画面并触发唤醒→息屏）；
+     *     - App 排了闹钟反而会被系统反复拉起进程，徒增功耗；
+     *       且每次触发都要 root 拷贝一次，设备未 Root 时全是白跑。
+     *
+     *   → 切到免重启模式时必须【取消】已排的闹钟，
+     *     否则用户切了模式之后闹钟还在，行为与界面显示不一致。
      */
     public static void applyScheduleForMode(Context ctx) {
-        scheduleDaily(ctx);
+        if (StateStore.isNorebootMode(ctx)) {
+            cancelDaily(ctx);
+        } else {
+            scheduleDaily(ctx);
+        }
     }
 
     /**

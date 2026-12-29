@@ -25,7 +25,7 @@ import java.util.concurrent.Executors;
  * 显示：
  *  - 顶部：应用名 + 壁纸预览
  *  - 分段控件：壁纸种类（日历 / 照片）
- *  - 列表：当前壁纸、每日闹钟、显示模式
+ *  - 列表：当前壁纸、重启闹钟、启用模式
  *  - 底部：立即更新一次 / 立即重启
  */
 public class StatusActivity extends Activity {
@@ -110,8 +110,10 @@ public class StatusActivity extends Activity {
         card.addView(rowPhoto);
         card.addView(UiKit.divider(this));
 
-        // —— ★ 每日闹钟 ——
-        LinearLayout rowAlarm = UiKit.item(this, "◷", "每日闹钟",
+        // —— ★ 重启闹钟 ——
+        // ★ 2026-12-29：标题由「每日闹钟」改为「重启闹钟」——
+        //   只有重启模式才排这个闹钟，名字说清楚它属于哪条链。
+        final LinearLayout rowAlarm = UiKit.item(this, "◷", "重启闹钟",
                 "到点自动更新息屏图", "", false);
         valAlarm = (TextView) rowAlarm.getChildAt(2);
         rowAlarm.setOnClickListener(new View.OnClickListener() {
@@ -309,7 +311,7 @@ public class StatusActivity extends Activity {
         autoGenerate();
     }
 
-    /** 每日闹钟时刻选择器。 */
+    /** 重启闹钟时刻选择器。 */
     private void showTimePicker() {
         android.app.TimePickerDialog dlg = new android.app.TimePickerDialog(
                 StatusActivity.this,
@@ -346,7 +348,9 @@ public class StatusActivity extends Activity {
                 ? StateStore.MODE_NOREBOOT
                 : StateStore.MODE_REBOOT;
         StateStore.setDisplayMode(getApplicationContext(), next);
-        // 两种模式都排每日闹钟（两条链共用同一条 AlarmManager 入口）
+        // ★ 2026-12-29 路线决策修正：只有重启模式才排每日闹钟。
+        //   切到免重启模式时 applyScheduleForMode 会【取消】已排的闹钟；
+        //   切回重启模式则重新排上。
         CalendarUpdater.applyScheduleForMode(getApplicationContext());
         refresh();
     }
@@ -403,10 +407,15 @@ public class StatusActivity extends Activity {
         });
     }
 
-    /** 手动触发重启更新链。 */
+    /** 手动触发更新链（按启用模式分流）。 */
     private void runRebootUpdate(final TextView btn) {
+        // ★ 2026-12-29 修 BUG：文案随模式变。
+        //   免重启模式下按钮是「立即更新」，提示语却写「正在准备重启更新…」——
+        //   用户看到会以为设备要重启，而免重启模式的定义就是【不重启】。
+        final boolean nr = StateStore.isNorebootMode(getApplicationContext());
         btn.setEnabled(false);
-        info.setText("正在准备重启更新…\n\n" + describe());
+        info.setText((nr ? "正在写入运行时目录…" : "正在准备重启更新…")
+                + "\n\n" + describe());
         final Context appCtx = getApplicationContext();
         es.submit(new Runnable() {
             @Override
@@ -429,9 +438,9 @@ public class StatusActivity extends Activity {
                     @Override
                     public void run() {
                         btn.setEnabled(true);
-                        boolean nr = StateStore.isNorebootMode(getApplicationContext());
-                        info.setText((nr ? "免重启更新：" : "重启更新：")
-                                + (result ? (nr ? "已完成" : "已触发（设备即将重启）")
+                        boolean nr2 = StateStore.isNorebootMode(getApplicationContext());
+                        info.setText((nr2 ? "免重启更新：" : "重启更新：")
+                                + (result ? (nr2 ? "已完成" : "已触发（设备即将重启）")
                                           : "失败")
                                 + "\n\n" + describe());
                     }
@@ -552,7 +561,7 @@ public class StatusActivity extends Activity {
             }
         }
 
-        // 每日闹钟
+        // 重启闹钟
         if (valAlarm != null) {
             valAlarm.setText(String.format("%02d:%02d",
                     StateStore.updateHour(this), StateStore.updateMinute(this)));
@@ -650,7 +659,7 @@ public class StatusActivity extends Activity {
                 .append("（熔断阈值 ").append(StateStore.MAX_FAIL_DAYS).append(" 天）\n");
         sb.append("熔断状态：").append(StateStore.isFailCircuitOpen(this) ? "已熔断 ✗" : "正常 ✓").append('\n');
         sb.append("允许自动重试：").append(StateStore.shouldAutoRun(this) ? "是" : "否").append('\n');
-        sb.append("每日闹钟：")
+        sb.append("重启闹钟：")
                 .append(String.format("%02d:%02d",
                         StateStore.updateHour(this), StateStore.updateMinute(this)))
                 .append('\n');

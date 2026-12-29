@@ -59,8 +59,17 @@ public class RouteCUpdater {
     /**
      * 运行时图片目录（与路线丙的 LSPosed 模块约定一致）。
      *
-     * ★ 路径必须与模块里的读取路径完全一致，否则 hook 读不到。
-     *   先例：Rin010/epd-wallpaper-hook 用的是同一个目录。
+     * ★★ 待定 ★★（2026-12-29，老大决定「免重启等模块写完再定」）
+     *   这个路径目前是【占位值】，不是最终协议。
+     *   路线丙模块尚未实现，读取路径要等模块定稿后才能确定，
+     *   在那之前 App 侧写到这个目录不保证模块能读到。
+     *
+     *   已知先例（2026-12-29 查证 Rin010/epd-wallpaper-hook）：
+     *     - 用户导入图放在 /sdcard/Wallpaper/
+     *     - 模块自己同步到系统目录，路径由模块侧决定
+     *     - 刷新广播是 root shell 发「am broadcast -a <action> -p android」
+     *   所以本常量大概率要按模块定稿结果调整。
+     *   → 改路径时【只改这一处】，不要散落在别处。
      */
     public static final String RUNTIME_DIR = "/data/system/epd-wallpaper/images/";
 
@@ -73,8 +82,15 @@ public class RouteCUpdater {
     /**
      * 通知 system_server 走一次「唤醒 → 息屏」循环的广播。
      *
-     * ★ 这个广播由路线丙的 LSPosed 模块注册（不在本 App 的 Manifest 里）。
-     *   未装模块时发送会失败，但不影响 PNG 已写好这件事。
+     * ★★ 待定 ★★（同上，等模块定稿）
+     *   这个 action 由路线丙的 LSPosed 模块注册（不在本 App 的 Manifest 里）。
+     *   未装模块时发送无接收者，属正常情况 ——
+     *   PNG 已经写好，下次息屏时 hook 会去读。
+     *
+     *   先例做法是用 root shell 发「am broadcast -a <action> -p android」，
+     *   显式带 -p android 保护。本 App 走 sendBroadcast 时
+     *   必须 setPackage("android")，否则 Android 8.1 上
+     *   隐式广播会被静默丢弃（动作收不到）。
      */
     public static final String ACTION_REFRESH =
             "com.duokan.calendar.action.REFRESH_STANDBY";
@@ -96,6 +112,20 @@ public class RouteCUpdater {
      * @param d 日，0 表示当天
      */
     public static boolean run(Context ctx, boolean force, int y, int m, int d) {
+        // ★ 2026-12-29 修 BUG：免重启模式缺失败熔断。
+        //   重启模式有 failCircuitOpen 保护 —— recovery 装不上时
+        //   不会每天定时重启失败。而免重启模式原来完全没有熔断：
+        //   若设备未 Root、或 LSPosed 模块没装、或写入路径不对，
+        //   每天闹钟都会执行一次 root 拷贝并全部失败 ——
+        //   耗电、刷日志，且永远修不好。
+        //   → 现在与重启模式对齐：连续失败达阈值就停下，等人工介入。
+        if (!force && StateStore.isFailCircuitOpen(ctx)) {
+            Log.w(TAG, "失败熔断（连续失败 " + StateStore.failCount(ctx)
+                    + " 天 >= " + StateStore.MAX_FAIL_DAYS + "），本次不执行"
+                    + "（冷却期结束后会放行一次试探）");
+            return true;
+        }
+
         // ★ 2026-12-27 起沿用的记账分离：
         //   last_update_day 是【重启链】的记账（recovery 更新状态）；
         //   standby_content_day 是【免重启链】自己的记账。
@@ -176,10 +206,22 @@ public class RouteCUpdater {
             //   但 PNG 已经写好了 —— 下次正常息屏时，
             //   hook 会在构造 LunarCalendarView 时读到它。
             //   所以失败不算整条链失败。
+            //
+            // ★ 2026-12-29 修 BUG：原来用隐式广播
+            //   ctx.sendBroadcast(new Intent(ACTION_REFRESH))。
+            //   在 Android 8.1 上隐式广播受后台限制，
+            //   未显式指定目标包的广播会被静默丢弃 ——
+            //   日志却打「sent」，看起来发出去了，实际没有接收者。
+            //   → 现在显式 setPackage("android")，
+            //     路线丙模块注册在系统框架（system_server）里，
+            //     定向发到系统包才能被收到。
+            //     这与先例的「am broadcast -a <action> -p android」等价。
             // ------------------------------------------------------------
             try {
-                ctx.sendBroadcast(new Intent(ACTION_REFRESH));
-                Log.i(TAG, "refresh broadcast sent");
+                Intent ri = new Intent(ACTION_REFRESH);
+                ri.setPackage("android");
+                ctx.sendBroadcast(ri);
+                Log.i(TAG, "refresh broadcast sent to package=android");
             } catch (Throwable t) {
                 Log.w(TAG, "refresh broadcast failed (file is ready anyway): " + t);
             }
@@ -197,40 +239,89 @@ public class RouteCUpdater {
      * 用 root 把源文件复制到目标路径。
      *
      * 依次尝试：
-     *   ① su -c cp        （Magisk 标准）
-     *   ② su 0 cp        （部分 ROM 的 su 语法）
-     *   ③ 直接 cp         （设备若已给 App 足够权限）
+     *   ① su -c <整条命令>          （Magisk 标准）
+     *   ② su 0 sh -c <整条命令>     （部分 ROM 的 su 语法）
      *
-     * 全部失败才返回 false。
+     * ★ 2026-12-29 修 BUG：
+     *   1. 原实现有第三条 fallback「裸 cp -f」（不带 su）。
+     *      那条路一旦能跑通就会成功 —— 但写入的文件属主是 App、
+     *      权限是默认 644，而不是约定的 system:system 0640。
+     *      结果是【静默的权限错误】：写成功、记账成功，
+     *      但 LSPosed 模块（以 system 身份读）可能读不到，
+     *      用户看到「更新成功」而息屏仍是原图。
+     *      → 已删除该 fallback。写不进去就如实报失败。
+     *
+     *   2. 命令必须用 argv 方式传，不能拼成 shell 字符串。
+     *      原实现把整条命令塞进 exec(new String[]{"sh","-c", ...})，
+     *      再用单引号包裹 —— 但路径里若含单引号或 shell 元字符，
+     *      命令会被拆开执行，在 root 权限下这是命令注入。
+     *      → 现在改用 exec(new String[]{"su","-c", cmd})：
+     *      argv 直接进 su，不经外层 shell 解释；
+     *      cmd 内部路径用 shellQuote() 转义，只被 su 内部的 sh 解析一次。
+     *
+     * @param src 源文件绝对路径
+     * @param dst 目标文件绝对路径
+     * @return 是否成功写入【且属主/权限已修正】
      */
     private static boolean rootCopy(String src, String dst) {
-        String[] cmds = new String[]{
-                "su -c 'mkdir -p " + RUNTIME_DIR + " && chown system:system "
-                        + RUNTIME_DIR + " && chmod 750 " + RUNTIME_DIR
-                        + " && cp -f " + src + " " + dst
-                        + " && chown system:system " + dst
-                        + " && chmod 640 " + dst + "'",
-                "su 0 sh -c 'mkdir -p " + RUNTIME_DIR
-                        + " && cp -f " + src + " " + dst + "'",
-                "cp -f " + src + " " + dst
+        String qSrc = shellQuote(src);
+        String qDst = shellQuote(dst);
+        String qDir = shellQuote(RUNTIME_DIR);
+
+        // ① Magisk 标准：su -c '<命令>'
+        //    mkdir + chown + chmod + cp + chown + chmod
+        String cmd1 = "mkdir -p " + qDir
+                + " && chown system:system " + qDir
+                + " && chmod 750 " + qDir
+                + " && cp -f " + qSrc + " " + qDst
+                + " && chown system:system " + qDst
+                + " && chmod 640 " + qDst;
+
+        // ② 部分 ROM 的 su 语法：su 0 sh -c '<命令>'
+        String cmd2 = "mkdir -p " + qDir
+                + " && chmod 750 " + qDir
+                + " && cp -f " + qSrc + " " + qDst
+                + " && chown system:system " + qDst
+                + " && chmod 640 " + qDst;
+
+        // argv 形式：不经外层 shell，避免命令注入
+        String[][] attempts = new String[][]{
+                {"su", "-c", cmd1},
+                {"su", "0", "sh", "-c", cmd2},
         };
-        for (String c : cmds) {
+        for (String[] argv : attempts) {
             try {
-                Process p = Runtime.getRuntime().exec(new String[]{"sh", "-c", c});
+                Process p = Runtime.getRuntime().exec(argv);
                 readAll(p.getInputStream());
                 readAll(p.getErrorStream());
                 int code = p.waitFor();
                 if (code == 0) {
-                    Log.i(TAG, "root copy ok: " + c);
+                    Log.i(TAG, "root copy ok: " + argv[0] + " ...");
                     return true;
                 }
-                Log.w(TAG, "root copy attempt failed (exit=" + code + "): " + c);
+                Log.w(TAG, "root copy attempt failed (exit=" + code + "): "
+                        + argv[0] + " " + argv[1]);
             } catch (Throwable t) {
-                Log.w(TAG, "root copy attempt error: " + c + " -> " + t);
+                Log.w(TAG, "root copy attempt error: " + argv[0] + " -> " + t);
             }
         }
-        Log.e(TAG, "all root copy attempts failed: " + src + " -> " + dst);
+        Log.e(TAG, "all root copy attempts failed: " + src + " -> " + dst
+                + "（设备可能未 Root；免重启模式需要 Magisk）");
         return false;
+    }
+
+    /**
+     * shell 单引号转义。
+     *
+     * POSIX 里单引号内不能出现单引号，只能用 '\'' 的形式闭合再转义。
+     * 例：/a/b'c → '/a/b'\''c'
+     *
+     * ★ 2026-12-29 新增：root 命令里的路径必须过这个函数，
+     *   否则路径含空格/引号/分号时命令会被拆解执行。
+     */
+    private static String shellQuote(String s) {
+        if (s == null) return "''";
+        return "'" + s.replace("'", "'\\''") + "'";
     }
 
     /** 读完一个流，避免子进程阻塞在写管道上。 */

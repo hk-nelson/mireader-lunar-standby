@@ -5,7 +5,7 @@ import android.content.Intent;
 import android.util.Log;
 
 /**
- * 进程启动即补排每日闹钟。
+ * 进程启动即按启用模式同步重启闹钟。
  *
  * ★ 为什么需要（2026-12-27 实测发现）：
  *   AlarmManager 里的闹钟在 App 进程被 force-stop 或被系统杀时
@@ -27,17 +27,18 @@ public class CalendarApp extends Application {
     public void onCreate() {
         super.onCreate();
         try {
-            // ★ 2026-12-29 路线决策：两种启用模式都要补排每日闹钟。
-            //   两条链共用同一条 AlarmManager → UpdateReceiver 入口，
-            //   由 UpdateReceiver 按启用模式分流：
-            //     重启模式   → CalendarUpdater.runFull → recovery + 重启
-            //     免重启模式 → RouteCUpdater.run → 写运行时目录，不重启
+            // ★ 2026-12-29 路线决策修正（老大明确要求）：
+            //   「免重启模式跟闹钟无关」。
+            //
+            //   applyScheduleForMode 按当前启用模式分流：
+            //     重启模式   → 排每日闹钟（跨天更新靠它）
+            //     免重启模式 → 取消闹钟（路线丙模块自己管跨天）
             //
             //   不再需要拉起常驻服务（旧免重启悬浮层路线已删除，
             //   路线丙由 LSPosed 在系统链内接管，与 App 进程存活无关）。
-            CalendarUpdater.scheduleDaily(this);
+            CalendarUpdater.applyScheduleForMode(this);
         } catch (Throwable t) {
-            Log.w("CalendarApp", "启动时补排每日闹钟失败", t);
+            Log.w("CalendarApp", "启动时按模式同步每日闹钟失败", t);
         }
     }
 }

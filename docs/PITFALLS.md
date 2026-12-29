@@ -738,29 +738,46 @@ standby_content_day → 免重启链（那张 PNG 是否已是今天的）
 
 ---
 
-## 28. 免重启模式也必须排每日闹钟
+## 28. ~~免重启模式也必须排每日闹钟~~（已作废，2026-12-29 推翻）
 
-**症状**：免重启链的跨天更新依赖常驻服务的 poll 循环
-（`Handler.postDelayed`，每 30 秒检查一次）。
-
-**问题**：poll 住在进程内存里。进程被回收 → poll 断 → 当天图不再更新。
-而 `START_STICKY` 请求的 AMS 重建进程会撞上后台执行限制（本 ROM，system uid 也无豁免），
-服务很可能永远起不来。
-
-**解法**：免重启模式**也排每日精确闹钟**，复用同一条链：
-
-```text
-AlarmManager → UpdateReceiver → NorebootUpdater.run()
-             → 生成 PNG → 写 standby_bg.png → reload 悬浮层（设备不重启）
-```
-
-闹钟由系统持有，不依赖进程存活。
-
-**顺带一个发现**：Android 的后台执行限制对「**正在处理广播**」的 App 有临时豁免窗口。
-所以在闹钟广播拉起的冷进程里，`startForegroundServiceAsUser` 能成功 ——
-不需要透明 Activity 激活（那是开机广播才需要的）。
-
-验收见 [`NOREBOOT-CROSSDAY.md`](NOREBOOT-CROSSDAY.md)。
+> **状态**：本条结论**已作废**，不要照着做。
+>
+> 作废原因：这条结论建立在**旧免重启悬浮层路线**上 ——
+> 那条路线靠 App 自建悬浮层，跨天更新只能由 App 侧的定时机制驱动，
+> 所以推导出「免重启也得排闹钟，否则进程一死就断更」。
+>
+> 但旧路线已**彻底删除**，主线改走**路线丙**（LSPosed hook 系统原生
+> `LunarCalendarView`）。路线丙的跨天更新由**模块自己在系统链内**完成
+> （模块在午夜附近重建画面并触发唤醒→息屏），
+> **完全不依赖本 App 的闹钟或进程存活**。
+>
+> 老大明确要求：「免重启模式跟闹钟无关」。
+>
+> **现在的正确设计**：
+>
+> ```text
+> 重启模式   → 排重启闹钟 → UpdateReceiver → recovery + 重启
+> 免重启模式 → 不排闹钟（并取消已排的）→ 跨天由路线丙模块负责
+> ```
+>
+> 实现要点（`CalendarUpdater.applyScheduleForMode`）：
+>
+> ```java
+> if (StateStore.isNorebootMode(ctx)) {
+>     cancelDaily(ctx);     // 切到免重启必须把闹钟真的停掉
+> } else {
+>     scheduleDaily(ctx);
+> }
+> ```
+>
+> **别再把闹钟当免重启的兜底** —— 免重启模式排了闹钟，
+> 每次触发都要 root 拷贝一次；设备未 Root 时全是白跑白刷日志，
+> 还会被系统反复拉起进程，徒增功耗。
+>
+> **保留的价值**：记录「为什么曾经这么设计」，
+> 以及那个仍然有效的发现 ———
+> Android 的后台执行限制对「**正在处理广播**」的 App 有临时豁免窗口，
+> 所以在闹钟广播拉起的冷进程里，`startForegroundServiceAsUser` 能成功。
 
 ---
 

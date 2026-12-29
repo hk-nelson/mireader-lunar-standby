@@ -298,6 +298,81 @@ if os.path.exists(dec):
     check('决策文档写明主线=路线丙', '路线丙' in d and '主路线' in d)
     check('决策文档写明免重启作废', '作废' in d)
 
+# -------------------------------------------------------------------
+# K. 2026-12-29 第二轮审计修复（本轮架构大改后的 bug 修复）
+#
+#   K1 免重启模式完全不排闹钟（老大明确要求）
+#   K2 免重启模式补上失败熔断
+#   K3 root 命令改 argv 传参 + shell 转义，去掉裸 cp 回退
+#   K4 开机不重复排闹钟
+#   K5 刷新广播显式定向到 android 包
+# -------------------------------------------------------------------
+print()
+print('=== K. 免重启与闹钟解耦 + 免重启链加固 ===')
+
+_cu = open(os.path.join(SRC, 'CalendarUpdater.java'), encoding='utf-8').read()
+_ca = open(os.path.join(SRC, 'CalendarApp.java'), encoding='utf-8').read()
+_br = open(os.path.join(SRC, 'BootReceiver.java'), encoding='utf-8').read()
+_ur2 = open(os.path.join(SRC, 'UpdateReceiver.java'), encoding='utf-8').read()
+_rc = open(os.path.join(SRC, 'RouteCUpdater.java'), encoding='utf-8').read()
+_ss = open(os.path.join(SRC, 'StateStore.java'), encoding='utf-8').read()
+
+# --- K1 免重启不排闹钟 ---
+#   applyScheduleForMode 是唯一入口，必须按模式分流：
+#     免重启 → cancelDaily（取消已排的）
+#     重启   → scheduleDaily
+check('applyScheduleForMode 按模式分流',
+      'applyScheduleForMode' in _cu
+      and 'isNorebootMode' in _cu
+      and 'cancelDaily(ctx)' in _cu
+      and 'scheduleDaily(ctx)' in _cu)
+check('免重启分支在 schedule 之前（先取消再排）',
+      _cu.index('cancelDaily(ctx)') < _cu.index('scheduleDaily(ctx)'))
+check('CalendarApp 用 applyScheduleForMode 而非直接排闹钟',
+      'applyScheduleForMode' in _ca
+      and 'CalendarUpdater.scheduleDaily(this)' not in _ca)
+check('BootReceiver 免重启分支取消闹钟',
+      'cancelDaily(ctx)' in _br)
+check('UpdateReceiver 免重启不重排闹钟',
+      'cancelDaily(appCtx)' in _ur2
+      and 'rearmNextDay(appCtx)' in _ur2)
+check('改更新时刻时免重启不排闹钟',
+      'isNorebootMode(ctx)' in _ss
+      and 'CalendarUpdater.scheduleDaily(ctx, hour, minute)' in _ss)
+
+# --- K2 免重启熔断 ---
+check('RouteCUpdater 有失败熔断检查',
+      'isFailCircuitOpen' in _rc and 'MAX_FAIL_DAYS' in _rc)
+check('RouteCUpdater 失败时记账',
+      _rc.count('markAttempt(ctx, false)') >= 2)
+
+# --- K3 root 命令安全 ---
+check('root 拷贝用 argv 传参（不经外层 shell）',
+      '.exec(argv)' in _rc
+      # 注释里可以提到旧的 sh -c 写法，所以只看代码行
+      and not any('exec(new String[]{"sh"' in ln
+                  for ln in _rc.splitlines()
+                  if not ln.strip().startswith('*')))
+check('有 shellQuote 转义函数',
+      'shellQuote' in _rc
+      and "replace(\"'\", \"'\\\\''\")" in _rc)
+check('已删除裸 cp 回退（避免静默权限错误）',
+      '"cp -f " + src' not in _rc)
+check('root 命令带 chown/chmod 修正属主权限',
+      'chown system:system' in _rc and 'chmod 640' in _rc)
+
+# --- K4 开机不重复排闹钟 ---
+check('BootReceiver 只排一次闹钟',
+      _br.count('CalendarUpdater.scheduleDaily(ctx)') == 1)
+
+# --- K5 广播定向 ---
+check('刷新广播显式 setPackage("android")',
+      'setPackage("android")' in _rc)
+
+# --- UI 文案：「每日闹钟」→「重启闹钟」 ---
+check('UI 用「重启闹钟」', '"重启闹钟"' in _sa)
+check('UI 不再用「每日闹钟」', '"每日闹钟"' not in _sa)
+
 print()
 print('=' * 60)
 for d in PASS:

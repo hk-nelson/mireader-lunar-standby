@@ -149,7 +149,7 @@ def render(outdir, mode="reboot"):
             ui.y += 1
 
     item("▣", "当前壁纸", "", "日历", False)
-    item("◷", "每日闹钟", "到点自动更新息屏图", "05:10", False)
+    item("◷", "重启闹钟", "到点自动更新息屏图", "05:10", False)
     item("↻", "启用模式",
          "免重启模式 · 写入运行时目录，不重启" if noreboot
          else "重启模式 · 改写系统资源后重启",
