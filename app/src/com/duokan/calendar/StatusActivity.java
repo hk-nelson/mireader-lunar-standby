@@ -25,7 +25,7 @@ import java.util.concurrent.Executors;
  * 显示：
  *  - 顶部：应用名 + 壁纸预览
  *  - 分段控件：壁纸种类（日历 / 照片）
- *  - 列表：当前照片、每日闹钟、显示模式
+ *  - 列表：当前壁纸、每日闹钟、显示模式
  *  - 底部：立即更新一次 / 立即重启
  */
 public class StatusActivity extends Activity {
@@ -45,6 +45,7 @@ public class StatusActivity extends Activity {
     private TextView valAlarm;
     private TextView valMode;
     private TextView btnReboot;
+    private TextView footnote;
 
     /** 预览容器 —— 展开状态详情时自动隐藏，把空间让给文字。 */
     private LinearLayout previewBox;
@@ -89,12 +90,18 @@ public class StatusActivity extends Activity {
 
         LinearLayout card = UiKit.card(this);
 
-        // —— 当前照片 ——
-        LinearLayout rowPhoto = UiKit.item(this, "▣", "当前照片", null, "", false);
+        // —— 当前壁纸 ——
+        // ★ 2026-12-29：日历模式下这一行只作状态展示（值固定「日历」），
+        //   点它去选照片没有意义，所以日历模式下不响应点击、图标置灰。
+        LinearLayout rowPhoto = UiKit.item(this, "▣", "当前壁纸", null, "", false);
         valPhoto = (TextView) rowPhoto.getChildAt(2);
         rowPhoto.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
+                // 只有照片模式才切换照片
+                if (!StateStore.isPhotoWallpaper(StatusActivity.this)) {
+                    return;
+                }
                 pickNextPhoto();
             }
         });
@@ -159,11 +166,16 @@ public class StatusActivity extends Activity {
         root.addView(infoScroll, infoLp);
 
         // ============ 底部操作 ============
+        // ★ 2026-12-29：两个按钮的职责原来只体现在「按钮名」上，
+        //   用户搞不清区别。现在：
+        //     「生成预览」 = 只出图 + 写预览文件，不碰系统、不重启
+        //     「立即重启」 = 出图 + 改写 framework-res + 真重启（画面才生效）
+        //   按钮名改成动作导向，脚注说明两者的因果关系。
         LinearLayout actions = new LinearLayout(this);
         actions.setOrientation(LinearLayout.HORIZONTAL);
         actions.setGravity(Gravity.CENTER_VERTICAL);
 
-        TextView btnUpdate = UiKit.primaryButton(this, "立即更新一次");
+        TextView btnUpdate = UiKit.primaryButton(this, "生成预览");
         btnUpdate.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
@@ -188,8 +200,9 @@ public class StatusActivity extends Activity {
 
         root.addView(actions);
 
-        root.addView(UiKit.footnote(this,
-                "切换壁纸种类后需重启生效。"));
+        // 脚注随显示模式变化（重启 / 免重启两条链的语义不同）
+        footnote = UiKit.footnote(this, "");
+        root.addView(footnote);
 
         setContentView(root);
         refresh();
@@ -457,15 +470,22 @@ public class StatusActivity extends Activity {
             segPhoto.setBackground(photo ? UiKit.round(UiKit.CHIP, UiKit.dp(this, 6)) : null);
         }
 
-        // 当前照片
+        // 当前壁纸
+        // ★ 2026-12-29：文案从「当前照片」改成「当前壁纸」——
+        //   日历模式下这一行显示的是「日历」而不是照片名，
+        //   原来显示照片名会跟标题对不上。
         if (valPhoto != null) {
-            String[] names = WallpaperSource.listPhotos(getApplicationContext());
-            if (names.length == 0) {
-                valPhoto.setText("无照片");
+            if (photo) {
+                String[] names = WallpaperSource.listPhotos(getApplicationContext());
+                if (names.length == 0) {
+                    valPhoto.setText("无照片");
+                } else {
+                    int i = StateStore.photoIndex(getApplicationContext());
+                    if (i < 0 || i >= names.length) i = 0;
+                    valPhoto.setText(names[i]);
+                }
             } else {
-                int i = StateStore.photoIndex(getApplicationContext());
-                if (i < 0 || i >= names.length) i = 0;
-                valPhoto.setText(names[i]);
+                valPhoto.setText("日历");
             }
         }
 
@@ -481,9 +501,18 @@ public class StatusActivity extends Activity {
         }
 
         // 立即重启按钮的文案随模式变
+        boolean noreboot = StateStore.isNorebootMode(getApplicationContext());
         if (btnReboot != null) {
-            btnReboot.setText(StateStore.isNorebootMode(getApplicationContext())
-                    ? "立即更新" : "立即重启");
+            btnReboot.setText(noreboot ? "立即更新" : "立即重启");
+        }
+
+        // 脚注：说清两个按钮在当前模式下各干什么
+        if (footnote != null) {
+            if (noreboot) {
+                footnote.setText("「生成预览」只出图不改系统；「立即更新」免重启写图，息屏画面即生效，无需重启。");
+            } else {
+                footnote.setText("「生成预览」只出图不改系统；「立即重启」改写系统资源并重启，息屏画面才生效。");
+            }
         }
     }
 

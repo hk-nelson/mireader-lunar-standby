@@ -67,9 +67,27 @@ check("辅助文案说明闹钟作用", "到点自动更新" in act)
 print()
 print("=== D. 其它功能入口没丢 ===")
 check("壁纸种类切换（日历/照片）", "setWallpaperType" in act)
+
 check("照片选择（切下一张）", "pickNextPhoto" in act)
 check("显示模式切换", "toggleDisplayMode" in act)
 check("立即更新一次", "runManualUpdate" in act)
+
+print()
+print("=== E. ★ 底部两按钮的语义要说清楚（2026-12-29）===")
+check("按钮名「当前壁纸」（不是「当前照片」）",
+      '"当前壁纸"' in act and '"当前照片"' not in act)
+check("日历模式下当前壁纸值显示「日历」",
+      'valPhoto.setText("日历")' in act)
+check("日历模式下点当前壁纸不响应",
+      "isPhotoWallpaper" in act and "pickNextPhoto" in act)
+check("主按钮名「生成预览」（不是「立即更新一次」）",
+      '"生成预览"' in act and '"立即更新一次"' not in act)
+check("脚注说明两按钮区别",
+      "只出图不改系统" in act)
+check("脚注随显示模式变化（重启/免重启）",
+      "免重启写图" in act and "改写系统资源并重启" in act)
+check("免重启模式按钮文案=立即更新",
+      '"立即更新" : "立即重启"' in act)
 check("立即重启", "runRebootUpdate" in act)
 
 print()
