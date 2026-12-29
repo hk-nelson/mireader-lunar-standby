@@ -56,40 +56,46 @@ PowerManagerService.showSuspendLogo()
 
 ## 三、免重启悬浮层代码的处置
 
-### 3.1 现状：**保留在正式版，不删**
+### 3.1 现状：**已彻底删除**（2026-12-29 执行）
 
-理由：
+老大明确要求：「原来的悬浮层办法彻底删除」——
+不是冻结、不是标记，是**文件本身不存在**。
 
-```text
-① 免重启链从未转正（StateStore.displayMode 默认 reboot）
-② 删了要动 20+ 处引用，重启链的 AlarmManager 排程也共用其中一部分
-③ 它是路线丙万一失败时的备用思考路径
-④ 删代码的风险 >> 留着不用代码的风险
-```
+一次性清理，避免长期双链混淆。
 
-**但语义上标记为「作废/冻结」**，不再是可用选项。
-
-### 3.2 处置清单
+### 3.2 处置清单（已完成）
 
 | 项 | 处置 | 说明 |
 |---|---|---|
-| `StandbyCalendarService.java` | 冻结 | 保留代码，不再演进 |
-| `NorebootUpdater.java` | 冻结 | 保留代码，不再演进 |
-| `NorebootReceiver.java` | 冻结 | 保留代码，不再演进 |
-| `StandbyWindow.java` / `LunarStandbyView.java` | 冻结 | 悬浮层实现，冻结 |
-| `StateStore.MODE_NOREBOOT` | 保留但**默认不选** | 默认仍是 `reboot` |
-| UI「免重启/重启」切换 | **保留在正式版** | 免重启链尚未转正前，先不下掉 UI |
+| `StandbyCalendarService.java` | **已删除** | 常驻悬浮层服务 |
+| `NorebootUpdater.java` | **已删除** | 旧免重启写入器 |
+| `NorebootReceiver.java` | **已删除** | 旧免重启广播入口 |
+| `StandbyWindow.java` | **已删除** | 悬浮层窗口 |
+| `LunarStandbyView.java` | **已删除** | 悬浮层 View |
+| `BootActivator.java` | **已删除** | 为拉起常驻服务而存在的透明 Activity |
+| Manifest `<service>` / `NorebootReceiver` / `BootActivator` | **已删除** | 不再声明 |
+| `SYSTEM_ALERT_WINDOW` / `FOREGROUND_SERVICE` 权限 | **已删除** | 只为悬浮层而申请 |
+| `StateStore.MODE_NOREBOOT` | **保留**，语义改为路线丙 | 默认仍是 `reboot` |
+| UI「启用模式」切换 | **保留在正式版** | 两选项：重启模式 / 免重启模式 |
+| 免重启模式的实现 | **改为路线丙** | `RouteCUpdater` 写运行时目录 |
 | 路线丙 | **唯一主路线** | 独立分支 `route-c/lsposed-hook` |
 
-### 3.3 什么时候再动这些代码
+### 3.3 删除后的链结构
 
 ```text
-路线丙实测跑通（阶段 3 完成）
-  → 免重启悬浮层代码正式删除（一次性清理，避免长期双链混淆）
-  → UI 的「免重启/重启」切换也一并移除
+AlarmManager（每日 05:10，两模式共用）
+  → UpdateReceiver
+      ├─ 重启模式   → CalendarUpdater.runFull → recovery + 重启
+      └─ 免重启模式 → RouteCUpdater.run → 写运行时目录，不重启
 ```
 
-**在那之前不动** —— 保持正式版稳定优先。
+两条链**不再需要常驻进程**：
+- 重启模式：进程被 recovery 重启杀掉属正常
+- 免重启模式：换图由系统链内的 LSPosed hook 接管，与 App 进程存活无关
+
+> 这也是删除悬浮层带来的额外收益 ——
+> 旧路线必须靠常驻服务 poll 跨天（进程被杀就断），
+> 新路线由系统持有的闹钟驱动，不依赖进程存活。
 
 ---
 

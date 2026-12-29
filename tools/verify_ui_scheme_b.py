@@ -84,8 +84,8 @@ check("主按钮名「生成预览」（不是「立即更新一次」）",
       '"生成预览"' in act and '"立即更新一次"' not in act)
 check("脚注说明两按钮区别",
       "只出图不改系统" in act)
-check("脚注随显示模式变化（重启/免重启）",
-      "免重启写图" in act and "改写系统资源并重启" in act)
+check("脚注随启用模式变化（重启/免重启）",
+      "写入运行时目录" in act and "改写系统资源并重启" in act)
 check("免重启模式按钮文案=立即更新",
       '"立即更新" : "立即重启"' in act)
 check("立即重启", "runRebootUpdate" in act)

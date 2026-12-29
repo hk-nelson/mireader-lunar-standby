@@ -128,38 +128,16 @@ public class SetTimeReceiver extends BroadcastReceiver {
                 }).start();
             }
 
-            // 可选：顺便拉起免重启链常驻服务并回报实际状态。
-            // （这个 ROM 上 `am startservice` 报 Not found 不可信，
-            //   必须从 app 内部启动才能真正验证。）
+            // 可选：回报路线丙的运行时图片是否就绪。
+            // （免重启悬浮层路线已于 2026-12-29 删除，
+            //   不再有常驻服务可查 —— 改为查运行时目录里的 PNG。）
             if (intent.getBooleanExtra(EXTRA_START_SERVICE, false)) {
                 try {
-                    Intent svc = new Intent(appCtx, StandbyCalendarService.class);
-                    if (android.os.Build.VERSION.SDK_INT >= 26) {
-                        appCtx.startForegroundService(svc);
-                    } else {
-                        appCtx.startService(svc);
-                    }
-                    Thread.sleep(1500);
-                    android.app.ActivityManager am =
-                            (android.app.ActivityManager) appCtx.getSystemService(
-                                    Context.ACTIVITY_SERVICE);
-                    String found = "(none)";
-                    if (am != null) {
-                        java.util.List<android.app.ActivityManager.RunningServiceInfo> list =
-                                am.getRunningServices(200);
-                        if (list != null) {
-                            for (android.app.ActivityManager.RunningServiceInfo si : list) {
-                                if (si.service != null && si.service.getPackageName()
-                                        .equals(appCtx.getPackageName())) {
-                                    found = si.service.getClassName();
-                                    break;
-                                }
-                            }
-                        }
-                    }
-                    Log.i(TAG, "service check → " + found);
+                    boolean has = RouteCUpdater.hasRuntimeImage(appCtx);
+                    Log.i(TAG, "route-c runtime image → " + has
+                            + " path=" + RouteCUpdater.TARGET_PATH);
                 } catch (Throwable t) {
-                    Log.e(TAG, "start service failed", t);
+                    Log.e(TAG, "route-c runtime check failed", t);
                 }
             }
         } catch (Throwable t) {

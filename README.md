@@ -187,10 +187,10 @@ adb shell am broadcast -a com.duokan.calendar.action.SET_TIME \
 
 - **重启链**（正式版默认）做不到 —— 息屏图是编译进 framework-res 的
   静态资源，换图必须改系统分区 + 重启。
-- **免重启链**理论上做得到 —— 它用 App 自建的悬浮层盖住系统息屏图，
+- **免重启链（路线丙）**理论上做得到 —— 它 hook 系统原生 `LunarCalendarView`，
   换 Bitmap 就能换画面，不碰系统分区。
 
-但免重启悬浮层路线已**作废**（见
+但免重启悬浮层路线已**彻底删除**（见
 [`docs/ROUTE-DECISION-2026-12-29.md`](docs/ROUTE-DECISION-2026-12-29.md)），
 主线改走路线丙（hook 系统原生 `LunarCalendarView`）。
 
@@ -340,44 +340,68 @@ bash tools/recovery_run.sh ota_patch_vdex.zip
 
 ---
 
-## 两种显示模式
+## 两种启用模式
 
-App 界面里有开关，默认是 **重启（方案 A）**。
+App 界面里「启用模式」一行可切换，默认是 **重启模式**。
 
-| 模式 | 链路 | 每日更新机制 | 状态 |
+| 启用模式 | 链路 | 每日更新机制 | 状态 |
 |------|------|-------------|------|
-| **重启（方案 A，默认）** | 生成 PNG → 改写 framework-res 14 项资源 → recovery 安装 → 重启生效 | AlarmManager 精确闹钟 | ✅ **正式版 v1.0.0**，零视觉差异 |
-| ~~免重启~~ | 生成 PNG → App 常驻前台服务 + 悬浮层直接显示 | AlarmManager 精确闹钟 → 生成 PNG → 重载悬浮层 | ❌ **已判定失败，不建议使用** |
+| **重启模式（默认）** | 生成 PNG → 改写 framework-res 14 项资源 → recovery 安装 → 重启生效 | AlarmManager 精确闹钟 | ✅ **正式版 v1.0.0**，零视觉差异 |
+| **免重启模式** | 生成 PNG → root 写入运行时目录 → LSPosed hook 系统原生 `LunarCalendarView` 显示，**不重启** | AlarmManager 精确闹钟（同一条入口，按模式分流） | ⚠️ **路线丙**，研究中；未装 LSPosed 模块时只写图不显示 |
+
+> 「壁纸种类」（日历 / 照片）与「启用模式」是两个独立维度：
+> 前者决定**显示什么**，后者决定**用哪条链生效**。
 
 ### 版本定位
 
 ```text
-正式版 v1.0.0  =  重启（方案 A）          ← tag v1.0.0，分支 main / release/v1.0.0
+正式版 v1.0.0  =  重启模式              ← tag v1.0.0，分支 main / release/v1.0.0
 测试版         =  路线丙（LSPosed hook）  ← 分支 route-c/lsposed-hook，研究中
 ```
 
 路线丙在**独立分支**继续研究，不改动正式版；失败或变砖不影响正式版使用。
 隔离规则见 [`docs/VERSION-POLICY.md`](docs/VERSION-POLICY.md)。
 
-### 免重启路线为什么被判定失败
+### 免重启模式（路线丙）
 
-真机试用确认：App 悬浮层是**覆盖在系统壁纸之上的独立 Surface**，与系统
-`SuspendLogo` 窗口是两条平行的显示链，存在两处不可消除的差异：
+免重启模式**不再**使用 App 自建悬浮层 —— 那条路线已于 2026-12-29 **彻底删除**
+（代码、Manifest 声明、相关权限全部清理干净）。
+
+现在的免重启模式对接**路线丙**：LSPosed 在 system_server 内 hook 系统原生
+`LunarCalendarView`，接管系统自己那条显示链，App 只负责把 PNG 写到约定的
+运行时目录。
+
+```text
+App（RouteCUpdater）
+  → 生成 1404×1872 PNG
+  → root 写入 /data/system/epd-wallpaper/images/standby.png
+  → 通知 system_server 走一次「唤醒 → 息屏」循环
+       ↓
+LSPosed 模块（system_server 内）
+  hook LunarCalendarView.<init>
+    after: ImageView.setImageBitmap(运行时 PNG)
+       系统日期 TextView → GONE（日期已在 PNG 内）
+       ↓
+系统原链（不变）
+  SuspendLogo 窗口 → LunarCalendarView → E Ink 提交
+```
+
+旧悬浮层路线为什么被判定失败：App 悬浮层是**覆盖在系统壁纸之上的独立
+Surface**，与系统 `SuspendLogo` 窗口是两条平行的显示链，存在两处不可消除的
+差异：
 
 1. **显示不等价** —— 悬浮层走自己的 e-ink 提交路径，系统窗口命中 WMS 的
    `title=="SuspendLogo" && type==2006` 特殊分支（重排图层、清焦点、锁输入），
    图层顺序与刷新时序都不同；
-2. **不稳定** —— 系统的息屏图每次熄屏轮换索引（`photo5/6/7`，第 4 次为空），
-   加上 App 悬浮层生命周期与系统窗口不绑定（服务可能被回收、进程被杀后
-   poll 停在内存里），会出现「熄屏几次就只剩系统壁纸」。
+2. **不稳定** —— App 悬浮层生命周期与系统窗口不绑定（服务可能被回收、
+   进程被杀后 poll 停在内存里）。
 
 系统侧机制、堵点与后续可行方向见
 [`docs/SYSTEM-SUSPEND-MECHANISM.md`](docs/SYSTEM-SUSPEND-MECHANISM.md)。
-
-**新免重启必须让系统自己的取图通道显示我们的图，不得再使用 App 悬浮层。**
-已排除的路径（均有硬证据）：RRO 覆盖 `photo5`（该资源非 PUBLIC）、
-厂商 `setCustomerWallPaper`（`showCustomWallPaper()` 恒 false）、
-运行时重载 framework 资源（Android 8.1 无 `updateResourcesForPath`）。
+路线丙的完整设计见
+[`docs/route-c/ROUTE-C-LSPOSED-HOOK.md`](docs/route-c/ROUTE-C-LSPOSED-HOOK.md)，
+决策记录见
+[`docs/ROUTE-DECISION-2026-12-29.md`](docs/ROUTE-DECISION-2026-12-29.md)。
 
 ### 测试版路线：路线丙（LSPosed hook 原生息屏链）
 

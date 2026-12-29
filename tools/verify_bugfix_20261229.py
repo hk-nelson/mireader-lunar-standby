@@ -230,7 +230,7 @@ check('photoIndex 写入点唯一（%s）' % (writers or '无'),
       writers == ['StatusActivity.java'])
 check('更新链不含 photoIndex 写入',
       not any(w in ('CalendarUpdater.java', 'UpdateReceiver.java',
-                    'StandbyCalendarService.java', 'NorebootUpdater.java',
+                    'RouteCUpdater.java',
                     'RecoveryUpdater.java', 'BootReceiver.java')
               for w in writers))
 
@@ -240,25 +240,56 @@ check('WallpaperSource 有「不做轮播」决策注释',
       '不做壁纸轮播' in wsrc and '不要' in wsrc)
 
 # -------------------------------------------------------------------
-# J. 免重启悬浮层路线已作废（2026-12-29 路线决策）
+# J. 免重启悬浮层路线已彻底删除（2026-12-29 路线决策）
 #
 #   主线改走路线丙（LSPosed hook 系统原生 LunarCalendarView）。
-#   免重启悬浮层代码保留但冻结，不得继续演进。
-#   这里锁住：五个文件必须有冻结标记 + 决策文档必须在。
+#   老大明确要求「原来的悬浮层办法彻底删除」——
+#   不是冻结、不是标记，是文件本身不存在。
+#   这里锁住：六个文件必须已删除 + Manifest 不得再声明 + 决策文档必须在。
 # -------------------------------------------------------------------
 print()
-print('=== J. 免重启路线已冻结 ===')
+print('=== J. 免重启悬浮层路线已彻底删除 ===')
 
-FROZEN = ['StandbyCalendarService.java', 'NorebootUpdater.java',
-          'NorebootReceiver.java', 'StandbyWindow.java',
-          'LunarStandbyView.java']
-for f in FROZEN:
+DELETED = ['StandbyCalendarService.java', 'NorebootUpdater.java',
+           'NorebootReceiver.java', 'StandbyWindow.java',
+           'LunarStandbyView.java', 'BootActivator.java']
+for f in DELETED:
     p = os.path.join(SRC, f)
-    ok_mark = False
-    if os.path.exists(p):
-        t = open(p, encoding='utf-8').read()
-        ok_mark = '已作废 / 冻结' in t
-    check(f'{f} 有冻结标记', ok_mark)
+    check(f'{f} 已删除', not os.path.exists(p))
+
+# 全仓（源码 + Manifest）不得再有这些类的实际引用
+import re as _re
+_manifest = open(os.path.join(ROOT, 'app', 'AndroidManifest.xml'),
+                 encoding='utf-8').read()
+for _cls in ['StandbyCalendarService', 'NorebootUpdater', 'NorebootReceiver',
+             'StandbyWindow', 'LunarStandbyView', 'BootActivator']:
+    check(f'Manifest 不声明 {_cls}',
+          f'"{_cls}".{_cls}' not in _manifest
+          and f'android:name=".{_cls}"' not in _manifest)
+
+# 免重启模式必须接路线丙
+_rc = os.path.join(SRC, 'RouteCUpdater.java')
+check('RouteCUpdater.java 存在', os.path.exists(_rc))
+if os.path.exists(_rc):
+    _t = open(_rc, encoding='utf-8').read()
+    check('RouteCUpdater 写运行时目录',
+          '/data/system/epd-wallpaper/images/' in _t)
+    check('RouteCUpdater 有 root 写入逻辑', 'rootCopy' in _t and 'su ' in _t)
+
+# 分流点：UpdateReceiver 必须按模式分流到 RouteCUpdater
+_ur = open(os.path.join(SRC, 'UpdateReceiver.java'), encoding='utf-8').read()
+check('UpdateReceiver 分流到 RouteCUpdater',
+      'RouteCUpdater.run' in _ur and 'isNorebootMode' in _ur)
+_sa = open(os.path.join(SRC, 'StatusActivity.java'), encoding='utf-8').read()
+check('StatusActivity 分流到 RouteCUpdater',
+      'RouteCUpdater.run' in _sa and 'isNorebootMode' in _sa)
+
+# UI 文案：「显示模式」→「启用模式」，两个选项
+check('UI 用「启用模式」', '"启用模式"' in _sa)
+check('UI 不再用「显示模式」', '"显示模式"' not in _sa)
+check('UI 有重启模式选项', '"重启模式"' in _sa)
+check('UI 有免重启模式选项', '"免重启模式"' in _sa)
+check('UI 保留「壁纸种类」', '壁纸种类' in _sa)
 
 dec = os.path.join(ROOT, 'docs', 'ROUTE-DECISION-2026-12-29.md')
 check('路线决策文档存在', os.path.exists(dec))

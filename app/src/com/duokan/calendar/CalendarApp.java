@@ -27,20 +27,15 @@ public class CalendarApp extends Application {
     public void onCreate() {
         super.onCreate();
         try {
-            // ★ 2026-12-27：按显示模式分派。
-            //   重启模式 → 补排每日闹钟。
-            //   免重启模式 → 同样要补排闹钟！
-            //     免重启链的跨天更新也依赖这个闹钟
-            //     （AlarmManager → UpdateReceiver → NorebootUpdater），
-            //     不再只依赖常驻服务的 poll 循环。
-            //     同时确保常驻服务在跑（负责显示和熄屏前加载）。
-            if (StateStore.isNorebootMode(this)) {
-                Log.i("CalendarApp", "免重启模式：补排每日闹钟 + 确保常驻服务在运行");
-                CalendarUpdater.scheduleDaily(this);
-                CalendarUpdater.startStandbyService(this);
-            } else {
-                CalendarUpdater.scheduleDaily(this);
-            }
+            // ★ 2026-12-29 路线决策：两种启用模式都要补排每日闹钟。
+            //   两条链共用同一条 AlarmManager → UpdateReceiver 入口，
+            //   由 UpdateReceiver 按启用模式分流：
+            //     重启模式   → CalendarUpdater.runFull → recovery + 重启
+            //     免重启模式 → RouteCUpdater.run → 写运行时目录，不重启
+            //
+            //   不再需要拉起常驻服务（旧免重启悬浮层路线已删除，
+            //   路线丙由 LSPosed 在系统链内接管，与 App 进程存活无关）。
+            CalendarUpdater.scheduleDaily(this);
         } catch (Throwable t) {
             Log.w("CalendarApp", "启动时补排每日闹钟失败", t);
         }

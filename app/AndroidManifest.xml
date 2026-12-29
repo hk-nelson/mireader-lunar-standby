@@ -10,8 +10,6 @@
     <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
-    <!-- 常驻服务用 startForeground 前台化，避免进程被 AMS 判为 cached 后拒绝创建 Service -->
-    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
 
     <application
         android:name=".CalendarApp"
@@ -20,27 +18,15 @@
         android:persistent="true">
 
         <!--
-            熄屏壁纸常驻服务：免重启自动更新的主实现。
+            开机自启：重排每日闹钟 + 跨天补更 + 按启用模式分流。
 
-            ★ 坑（2026-12-27 实测）：
-              这个 service 在设备上一直起不来 ——
-              `am startservice` 报 "Error: Not found; no service started"，
-              `dumpsys package` 里也查不到它，Service.onCreate 从无日志。
-              但同一 APK 里的 Activity / Receiver 都正常注册。
-              唯一差别：service 节点没有 <intent-filter>。
-              本 ROM 的 PMS 对无 intent-filter 的 service 解析异常。
-              加一个自定义 action 的 intent-filter 后恢复正常。
+            ★ 2026-12-29 路线决策：删除了免重启悬浮层路线
+              （StandbyCalendarService / BootActivator / NorebootReceiver）。
+              免重启模式改走路线丙（LSPosed hook 系统原生 LunarCalendarView），
+              不再需要常驻 Service，也不需要 SYSTEM_ALERT_WINDOW / FOREGROUND_SERVICE。
+              详见 docs/ROUTE-DECISION-2026-12-29.md
         -->
-        <service
-            android:name=".StandbyCalendarService"
-            android:exported="true"
-            android:persistent="true">
-            <intent-filter>
-                <action android:name="com.duokan.calendar.action.STANDBY_SERVICE" />
-            </intent-filter>
-        </service>
 
-        <!-- 开机自启：拉起常驻服务 + 跨天补更 + 重排闹钟 -->
         <!--
             directBootAware="true"：让 receiver 在 direct boot 阶段就能注册，
             开机早期的 LOCKED_BOOT_COMPLETED 也能收到。
@@ -60,10 +46,10 @@
         </receiver>
 
         <!--
-            重启更新链：每日定时更新（reboot recovery 路线）。
-            这是当前生产路线，2026-12-26 起与免重启链并存。
-            免重启链用 StandbyCalendarService，重启链用这个 receiver，
-            两者状态键独立（last_update_day vs standby_content_day）。
+            每日定时更新入口：两条启用模式共用这一条 AlarmManager 链，
+            由 UpdateReceiver 按当前启用模式分流：
+              重启模式   → CalendarUpdater.runFull → recovery + 重启
+              免重启模式 → RouteCUpdater.run → 写运行时目录，不重启
         -->
         <receiver
             android:name=".UpdateReceiver"
@@ -107,32 +93,6 @@
                 <action android:name="com.duokan.calendar.action.INSTALL_PKG" />
             </intent-filter>
         </receiver>
-
-        <!-- 免重启息屏壁纸试验入口（2026-12-27） -->
-        <receiver
-            android:name=".NorebootReceiver"
-            android:enabled="true"
-            android:exported="true">
-            <intent-filter>
-                <action android:name="com.duokan.calendar.action.NOREBOOT" />
-            </intent-filter>
-        </receiver>
-
-        <!--
-            开机激活器：透明、无标题、不进最近任务。
-            用来把进程提到前台，让 AMS 允许后台启动常驻服务。
-        -->
-        <activity
-            android:name=".BootActivator"
-            android:exported="false"
-            android:excludeFromRecents="true"
-            android:noHistory="true"
-            android:launchMode="singleInstance"
-            android:theme="@android:style/Theme.Translucent.NoTitleBar">
-            <intent-filter>
-                <action android:name="com.duokan.calendar.action.BOOT_ACTIVATE" />
-            </intent-filter>
-        </activity>
 
         <!-- 状态面板：查看更新状态、手动触发 -->
         <activity

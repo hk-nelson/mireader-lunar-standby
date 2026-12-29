@@ -122,7 +122,9 @@ public class UpdateReceiver extends BroadcastReceiver {
                 try {
                     boolean ok;
                     if (StateStore.isNorebootMode(appCtx)) {
-                        ok = NorebootUpdater.run(appCtx, force);
+                        // ★ 免重启模式（路线丙）：写运行时目录，不重启。
+                        //   已删除旧的 App 自建悬浮层实现。
+                        ok = RouteCUpdater.run(appCtx, force);
                     } else {
                         // ★ 定时任务走 SRC_SCHEDULED —— 到点无条件执行并重启，
                         //   不因「今天已更新过」而 skip。

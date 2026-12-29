@@ -44,6 +44,8 @@ public class StatusActivity extends Activity {
     private TextView valPhoto;
     private TextView valAlarm;
     private TextView valMode;
+    /** 「启用模式」行的副标题（随模式变：重启模式 / 免重启模式说明） */
+    private TextView subMode;
     private TextView btnReboot;
     private TextView footnote;
 
@@ -121,10 +123,14 @@ public class StatusActivity extends Activity {
         card.addView(rowAlarm);
         card.addView(UiKit.divider(this));
 
-        // —— 显示模式 ——
-        LinearLayout rowMode = UiKit.item(this, "↻", "显示模式",
-                "重启改写系统资源，最稳定", "", true);
+        // —— 启用模式 ——
+        // ★ 2026-12-29：原「显示模式」改名为「启用模式」——
+        //   「显示模式」跟上面的「壁纸种类」都叫"模式"，容易混。
+        //   这里说的是"用哪条链来生效"，不是"显示什么"。
+        LinearLayout rowMode = UiKit.item(this, "↻", "启用模式",
+                "重启模式 · 改写系统资源后重启", "", true);
         valMode = (TextView) rowMode.getChildAt(2);
+        subMode = (TextView) ((LinearLayout) rowMode.getChildAt(1)).getChildAt(1);
         rowMode.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
@@ -327,21 +333,21 @@ public class StatusActivity extends Activity {
         dlg.show();
     }
 
-    /** 在重启 / 免重启之间切换。 */
+    /**
+     * 在【重启模式】/【免重启模式】之间切换。
+     *
+     * ★ 2026-12-29 路线决策：免重启模式改走路线丙
+     *   （LSPosed hook 系统原生 LunarCalendarView），
+     *   不再有常驻悬浮层要启停 —— 切模式不需要启停任何服务。
+     */
     private void toggleDisplayMode() {
         String cur = StateStore.displayMode(StatusActivity.this);
         String next = StateStore.MODE_REBOOT.equals(cur)
                 ? StateStore.MODE_NOREBOOT
                 : StateStore.MODE_REBOOT;
         StateStore.setDisplayMode(getApplicationContext(), next);
-        // 两种模式都要排每日闹钟；免重启模式的闹钟终点是「生成 PNG + 重载」
+        // 两种模式都排每日闹钟（两条链共用同一条 AlarmManager 入口）
         CalendarUpdater.applyScheduleForMode(getApplicationContext());
-        if (StateStore.MODE_NOREBOOT.equals(next)) {
-            CalendarUpdater.startStandbyService(getApplicationContext());
-        } else {
-            // 切回重启模式：停掉常驻服务，免得它遮住系统的息屏图
-            CalendarUpdater.stopStandbyService(getApplicationContext());
-        }
         refresh();
     }
 
@@ -408,7 +414,7 @@ public class StatusActivity extends Activity {
                 boolean ok;
                 try {
                     ok = StateStore.isNorebootMode(getApplicationContext())
-                            ? NorebootUpdater.run(getApplicationContext(), true)
+                            ? RouteCUpdater.run(getApplicationContext(), true)
                             // ★ 手动触发用 SRC_MANUAL：
                             //   手动更新不应该把当天的定时任务也标记掉
                             //   （否则定时任务到点会 skip，表现为「到点不重启」）
@@ -552,13 +558,21 @@ public class StatusActivity extends Activity {
                     StateStore.updateHour(this), StateStore.updateMinute(this)));
         }
 
-        // 显示模式
+        // 启用模式
+        // ★ 2026-12-29：值改成完整模式名（原来只写「重启」/「免重启」），
+        //   跟标题「启用模式」对齐。
+        boolean noreboot = StateStore.isNorebootMode(this);
         if (valMode != null) {
-            valMode.setText(StateStore.isNorebootMode(this) ? "免重启" : "重启");
+            valMode.setText(noreboot ? "免重启模式" : "重启模式");
+        }
+        // 副标题随模式变 —— 说清这条链到底怎么生效
+        if (subMode != null) {
+            subMode.setText(noreboot
+                    ? "免重启模式 · 写入运行时目录，不重启"
+                    : "重启模式 · 改写系统资源后重启");
         }
 
         // 立即重启按钮的文案随模式变
-        boolean noreboot = StateStore.isNorebootMode(getApplicationContext());
         if (btnReboot != null) {
             btnReboot.setText(noreboot ? "立即更新" : "立即重启");
         }
@@ -566,7 +580,7 @@ public class StatusActivity extends Activity {
         // 脚注：说清两个按钮在当前模式下各干什么
         if (footnote != null) {
             if (noreboot) {
-                footnote.setText("「生成预览」只出图不改系统；「立即更新」免重启写图，息屏画面即生效，无需重启。");
+                footnote.setText("「生成预览」只出图不改系统；「立即更新」写入运行时目录，息屏即生效，无需重启。");
             } else {
                 footnote.setText("「生成预览」只出图不改系统；「立即重启」改写系统资源并重启，息屏画面才生效。");
             }

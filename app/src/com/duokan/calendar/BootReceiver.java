@@ -6,24 +6,28 @@ import android.content.Intent;
 import android.util.Log;
 
 /**
- * 开机自启：按显示模式只启动需要的那一条链。
+ * 开机自启：按启用模式只启动需要的那一条链。
  *
- * 2026-12-27 加入显示模式开关后，两条链互斥：
+ * 2026-12-27 加入启用模式开关后，两条链互斥：
  *
  * 【重启模式】（默认，方案 A，正式生产路线）
  *   - 安排每日 05:10 闹钟
  *   - 开机后检查今天是否已更新，没有则立即补一次
  *   - 更新流程会 reboot recovery，进程被杀属正常现象
- *   - **不拉起常驻服务**（悬浮层会遮住系统的方案 A 图）
  *
- * 【免重启模式】（研究中）
- *   - 拉起 StandbyCalendarService 常驻服务
- *   - 服务在熄屏前实时生成当天图，无需 reboot
- *   - **不排每日闹钟**（免重启靠服务自己跨天检测）
+ * 【免重启模式】（路线丙）
+ *   - 安排每日 05:10 闹钟（与重启模式同一条 AlarmManager 入口）
+ *   - 到点由 UpdateReceiver 分流到 RouteCUpdater，写运行时目录
+ *   - **不需要常驻服务** —— 路线丙由 LSPosed 在系统链内接管，
+ *     换图不依赖 App 进程存活
  *
  * 两条链状态键完全独立，互不干扰：
  *   last_update_day     ← 重启链
  *   standby_content_day ← 免重启链
+ *
+ * ★ 2026-12-29 路线决策：删除免重启悬浮层路线（StandbyCalendarService
+ *   / BootActivator），免重启模式改走路线丙。
+ *   详见 docs/ROUTE-DECISION-2026-12-29.md
  */
 public class BootReceiver extends BroadcastReceiver {
 
@@ -37,8 +41,8 @@ public class BootReceiver extends BroadcastReceiver {
         // ★ 2026-12-29 修 BUG：direct boot 阶段（LOCKED_BOOT_COMPLETED）
         //   凭据加密存储还没解锁，SharedPreferences 读不了，
         //   一读就抛 IllegalStateException → receiver 崩溃。
-        //   这个阶段本来也做不了什么（排闹钟要读设置、
-        //   拉服务要起 Activity），直接返回，等 BOOT_COMPLETED 再来。
+        //   这个阶段本来也做不了什么（排闹钟要读设置），
+        //   直接返回，等 BOOT_COMPLETED 再来。
         try {
             StateStore.displayMode(ctx);
         } catch (Throwable t) {
@@ -50,31 +54,25 @@ public class BootReceiver extends BroadcastReceiver {
         Log.i(TAG, "mode=" + StateStore.displayMode(ctx));
 
         final Context appCtx = ctx.getApplicationContext();
+
+        // ★ 设备重启后 AlarmManager 里的闹钟全部被清空，
+        //   必须在开机时重新排一次，否则第二天不会再触发。
+        //   两种模式都需要（两条链共用同一条 AlarmManager 入口）。
+        try {
+            CalendarUpdater.scheduleDaily(ctx);
+        } catch (Throwable t) {
+            Log.e(TAG, "排每日闹钟失败", t);
+        }
+
         if (StateStore.isNorebootMode(appCtx)) {
-            // ---------- 免重启模式：只拉常驻服务 ----------
+            // ---------- 免重启模式（路线丙）：只排闹钟，不补更 ----------
             //
-            // ★ 只在 BOOT_COMPLETED（用户已解锁）时拉服务。
-            //   LOCKED_BOOT_COMPLETED 属于 direct boot 阶段，
-            //   此时不能启动 Activity（AMS 会拒绝），也就无法用
-            //   「透明 Activity 激活」这条路径。
-            String act2 = intent == null ? null : intent.getAction();
-            if (Intent.ACTION_BOOT_COMPLETED.equals(act2)
-                    || Intent.ACTION_MY_PACKAGE_REPLACED.equals(act2)) {
-                startStandbyService(ctx);
-            } else {
-                Log.i(TAG, "免重启模式：等 BOOT_COMPLETED 再拉服务（当前 " + act2 + "）");
-            }
-            // ★ 免重启模式也要排每日闹钟（2026-12-27 改）。
-            //   理由：跨天更新不能只依赖常驻进程的 poll 循环 ——
-            //   进程被杀后 poll 就断了，而 START_STICKY 的重建会撞上
-            //   后台启动限制。闹钟由系统持有，不依赖进程存活。
-            //   设备重启后 AlarmManager 里的闹钟会全部清空，
-            //   所以开机时必须重新排一次。
-            try {
-                CalendarUpdater.scheduleDaily(ctx);
-            } catch (Throwable t) {
-                Log.e(TAG, "排每日闹钟失败", t);
-            }
+            // ★ 路线丙不需要常驻服务（旧路线的悬浮层已删除）。
+            //   换图由系统链内的 LSPosed hook 接管，与 App 进程存活无关。
+            //   补更也不需要 —— 免重启链不做 recovery 重启，
+            //   没必要在开机时主动生成 PNG；
+            //   下一次正常息屏时 hook 会读到当前运行时目录里的图。
+            Log.i(TAG, "免重启模式（路线丙）：已排每日闹钟，不拉常驻服务、不补更");
             return;
         }
 
@@ -122,38 +120,5 @@ public class BootReceiver extends BroadcastReceiver {
                 }
             }
         }).start();
-    }
-
-    /**
-     * 拉起免重启链的常驻服务。
-     *
-     * ★ 2026-12-27 实测：直接在这里启动服务是【不行的】。
-     *
-     *   Android 8.0 起的后台执行限制：App 没有前台 Activity 时，
-     *   AMS 不允许后台启动 Service。system uid 在本 ROM 上没有豁免。
-     *
-     *   实测对照（同一进程、同一调用方式）：
-     *     开机进程 + 只发广播             → 服务起不来
-     *     开机进程 + 先起一个 Activity 再发 → 服务正常起来
-     *
-     *   所以改为启动透明 Activity（BootActivator），
-     *   由它在 onCreate 里启动服务，然后自动 finish。
-     */
-    private void startStandbyService(Context ctx) {
-        try {
-            Intent act = new Intent(ctx, BootActivator.class);
-            act.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK
-                    | Intent.FLAG_ACTIVITY_EXCLUDE_FROM_RECENTS
-                    | Intent.FLAG_ACTIVITY_NO_ANIMATION);
-            ctx.startActivity(act);
-            Log.i(TAG, "已启动开机激活 Activity（透明）");
-        } catch (Throwable t) {
-            Log.e(TAG, "启动激活 Activity 失败，回退到直接启动服务", t);
-            try {
-                CalendarUpdater.startStandbyService(ctx);
-            } catch (Throwable t2) {
-                Log.e(TAG, "拉起常驻服务失败（免重启链不可用）", t2);
-            }
-        }
     }
 }

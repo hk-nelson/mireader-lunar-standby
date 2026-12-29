@@ -22,9 +22,10 @@ import java.util.Calendar;
  *
  * 幂等：同一天只做一次（StateStore）。
  *
- * ★ 2026-12-27：这一整套只服务于「重启模式」（方案 A）。
- *   免重启模式由常驻服务自己在息屏时检查日期跨天，不用 AlarmManager，
- *   见 StateStore.displayMode / NorebootUpdater。
+ * ★ 2026-12-29 路线决策：本类现在只服务【重启模式】。
+ *   免重启模式改走路线丙（LSPosed hook 系统原生 LunarCalendarView），
+ *   由 RouteCUpdater 负责，入口在 UpdateReceiver / StatusActivity。
+ *   详见 docs/ROUTE-DECISION-2026-12-29.md
  */
 public class CalendarUpdater {
 
@@ -247,25 +248,18 @@ public class CalendarUpdater {
     }
 
     /**
-     * 按当前显示模式决定要不要排闹钟。
+     * 按当前启用模式决定要不要排闹钟。
      *
-     * ★ 2026-12-27 改：两种模式【都排】闹钟。
+     * ★ 2026-12-29 路线决策：两种模式【都排】闹钟。
      *
-     *   原来：免重启模式不排，靠常驻服务自己 poll 跨天。
-     *   问题：poll 是 Handler.postDelayed，住在进程内存里。
-     *         进程被系统杀掉 → poll 断 → 当天图不再更新，
-     *         而且 START_STICKY 的「重建进程」会撞上
-     *         Android 8.0 起的后台执行限制（system uid 也无豁免），
-     *         服务很可能永远起不来。
+     *   两条链共用同一条 AlarmManager → UpdateReceiver 入口，
+     *   由 UpdateReceiver 按启用模式分流到：
+     *     重启模式 → CalendarUpdater.runFull → recovery + 重启
+     *     免重启模式 → RouteCUpdater.run → 写运行时目录，不重启
      *
-     *   现在：免重启模式也排每日精确闹钟，
-     *         复用同一条 AlarmManager → UpdateReceiver → NorebootUpdater 链。
-     *         终点从「recovery + 重启」换成「生成 PNG + 重载悬浮层」，
-     *         设备不重启。
-     *         好处是不依赖进程常驻 —— 闹钟由系统持有，到点系统会拉起进程；
-     *         广播执行期间 App 有临时后台豁免窗口，服务能正常起来。
-     *
-     *   常驻服务的 poll 跨天检测保留，作为第二条兜底路径。
+     *   好处是不依赖进程常驻 —— 闹钟由系统持有，到点系统会拉起进程。
+     *   （旧的免重启实现靠常驻服务 poll 跨天，进程被杀就断了，
+     *     这也是旧路线要额外维护常驻服务的原因；路线丙不需要。）
      */
     public static void applyScheduleForMode(Context ctx) {
         scheduleDaily(ctx);
@@ -288,178 +282,7 @@ public class CalendarUpdater {
     }
 
     /**
-     * 以 system uid 拉起免重启链的常驻服务。
-     *
-     * ★ 2026-12-27 实测坑（重要）：
-     *   本 App 装在 /system，进程跑在 **android.uid.system（uid 1000）**。
-     *   对这种 uid，Context.startForegroundService() 会抛：
-     *       "Calling a method in the system process without a qualified user"
-     *   ——因为 system 进程的 Context 没有 user 身份，
-     *   startForegroundService 必须指明在哪个 user 下启动。
-     *   结果就是服务 onCreate 根本不执行，日志只有一行警告。
-     *
-     *   解法：调用 Context 的 startForegroundServiceAsUser(intent, userId)
-     *   （ContextImpl 里的系统内部方法），userId 取 UserHandle.USER_CURRENT。
-     *   拿不到就退回普通 startForegroundService。
-     */
-    public static boolean startStandbyService(Context ctx) {
-        return startStandbyService(ctx, null);
-    }
-
-    /**
-     * 停用免重启链的常驻服务。
-     *
-     * ★ 2026-12-27：切回「重启模式」时必须走这个方法，不能只调 stopService()。
-     *
-     *   问题：开机激活器 BootActivator 会 bindService 服务来保证
-     *   AMS 建出 ServiceRecord。如果不 unbind，AMS 认为还有客户端绑着，
-     *   stopService() 不会销毁服务 → 悬浮层窗口继续 isOnScreen=true
-     *   → 盖住方案 A 的图。
-     *
-     *   现象：日志打了「常驻服务已停止」，
-     *   但 dumpsys 里 ServiceRecord 和 CalendarOverlay 窗口都还在。
-     *
-     *   解法：先发「停用」信号让服务自己撤窗口 + stopSelf，
-     *   再补一次 stopService 兜底。
-     */
-    public static void stopStandbyService(Context ctx) {
-        try {
-            // ① 发停用信号：服务会撤掉悬浮层并 stopSelf
-            Intent d = new Intent(ctx, StandbyCalendarService.class);
-            d.setAction(StandbyCalendarService.ACTION_DISABLE);
-            ctx.startService(d);
-        } catch (Throwable t) {
-            Log.w(TAG, "发停用信号失败: " + t);
-        }
-        try {
-            // ② 兜底：请求 AMS 销毁服务
-            ctx.stopService(new Intent(ctx, StandbyCalendarService.class));
-        } catch (Throwable t) {
-            Log.w(TAG, "stopService 失败: " + t);
-        }
-    }
-
-    /**
-     * 同上，但可以带一个 action（例如让服务重新加载图片）。
-     */
-    public static boolean startStandbyService(Context ctx, String action) {
-        try {
-            Intent svc = new Intent(ctx, StandbyCalendarService.class);
-            if (action != null) svc.setAction(action);
-            if (android.os.Build.VERSION.SDK_INT >= 26) {
-                // 优先用 startForegroundServiceAsUser
-                try {
-                    // ★ 这个 ROM 上的签名是
-                    //   ContextWrapper.startForegroundServiceAsUser(Intent, UserHandle)
-                    //   —— 第二个参数是 UserHandle 对象，不是 int。
-                    //   传 int 会抛 IllegalArgumentException:
-                    //     "argument 2 has type android.os.UserHandle, got java.lang.Integer"
-                    Method m = findMethodLoose(ctx.getClass(),
-                            "startForegroundServiceAsUser", 2);
-                    if (m == null) {
-                        Log.w(TAG, "找不到 startForegroundServiceAsUser");
-                    } else {
-                        m.setAccessible(true);
-                        Class<?> p2 = m.getParameterTypes()[1];
-                        Object arg;
-                        // 直接按名字判断，避免 isAssignableFrom 在这个 ROM 上
-                        // 因类加载器差异返回 false 而走错分支。
-                        if ("android.os.UserHandle".equals(p2.getName())) {
-                            // ★ 关键坑：不要用 UserHandle.USER_CURRENT 字段。
-                            //   这个 ROM 上 USER_CURRENT 是 **int** 类型字段
-                            //   （不是 UserHandle 对象），f.get(null) 拿到的是
-                            //   Integer → invoke 抛
-                            //     "argument 2 has type android.os.UserHandle,
-                            //      got java.lang.Integer"
-                            //   改用静态方法 getCurrentUserHandle() 拿真正的对象；
-                            //   没有就退回 UserHandle.of(userId)。
-                            Class<?> uh = Class.forName("android.os.UserHandle");
-                            Object h = null;
-                            try {
-                                java.lang.reflect.Method gm =
-                                        uh.getDeclaredMethod("getCurrentUserHandle");
-                                gm.setAccessible(true);
-                                h = gm.invoke(null);
-                            } catch (Throwable ignore) { }
-                            if (h == null) {
-                                try {
-                                    java.lang.reflect.Method of =
-                                            uh.getDeclaredMethod("of", int.class);
-                                    of.setAccessible(true);
-                                    h = of.invoke(null, Integer.valueOf(0));
-                                } catch (Throwable ignore) { }
-                            }
-                            if (h != null) {
-                                arg = h;
-                            } else {
-                                Log.w(TAG, "拿不到 UserHandle 对象，退回 int");
-                                arg = Integer.valueOf(0);
-                            }
-                        } else {
-                            arg = Integer.valueOf(0);   // int userId
-                        }
-                        Log.i(TAG, "DBG arg 类型=" + arg.getClass().getName()
-                                + " 期望=" + p2.getName());
-                        m.invoke(ctx, svc, arg);
-                        Log.i(TAG, "常驻服务已拉起（startForegroundServiceAsUser, "
-                                + p2.getName() + "=" + arg + ")"
-                                + (action != null ? " action=" + action : ""));
-                        return true;
-                    }
-                } catch (Throwable t) {
-                    Log.w(TAG, "startForegroundServiceAsUser 失败，退回普通调用: " + t);
-                }
-                ctx.startForegroundService(svc);
-            } else {
-                ctx.startService(svc);
-            }
-            Log.i(TAG, "常驻服务已拉起（startForegroundService）");
-            return true;
-        } catch (Throwable t) {
-            Log.e(TAG, "拉起常驻服务失败", t);
-            return false;
-        }
-    }
-
-    /** 沿类链找方法（隐藏 API 常不在本类上）。 */
-    private static Method findMethod(Class<?> cls, String name, Class<?>... args) {
-        while (cls != null) {
-            try {
-                return cls.getDeclaredMethod(name, args);
-            } catch (NoSuchMethodException e) {
-                cls = cls.getSuperclass();
-            } catch (Throwable t) {
-                return null;
-            }
-        }
-        return null;
-    }
-
-    /**
-     * 沿类链按「方法名 + 参数个数」找方法。
-     *
-     * ★ 为什么不用精确签名（2026-12-27 实测）：
-     *   ContextImpl.startForegroundServiceAsUser 在这个 ROM 上的
-     *   第二个参数类型不是 int（getDeclaredMethod(name, Intent, int) 找不到），
-     *   但方法确实存在。所以改用「名字 + 参数个数」宽松匹配，
-     *   再按第 2 个参数是 int 就传 userId，否则传 UserHandle 反射构造。
-     */
-    private static Method findMethodLoose(Class<?> cls, String name, int argCount) {
-        while (cls != null) {
-            try {
-                for (Method mm : cls.getDeclaredMethods()) {
-                    if (mm.getName().equals(name)
-                            && mm.getParameterTypes().length == argCount) {
-                        return mm;
-                    }
-                }
-            } catch (Throwable ignore) { }
-            cls = cls.getSuperclass();
-        }
-        return null;
-    }
-
-    /** 立即触发一次（用于测试 / 开机补偿） */
+     * 立即触发一次（用于测试 / 开机补偿） */
     public static void triggerNow(Context ctx) {
         try {
             PendingIntent pi = pendingIntent(ctx);

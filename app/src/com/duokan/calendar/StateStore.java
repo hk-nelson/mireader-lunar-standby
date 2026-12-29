@@ -65,10 +65,18 @@ public class StateStore {
     /** 每日自动更新时刻（分），可运行时改，不用重建 APK */
     private static final String KEY_UPDATE_MINUTE = "update_minute";
     /**
-     * 显示模式开关（2026-12-27）。
-     *   "reboot"  = 方案 A：生成 PNG → 改写 framework-res 14 项资源
+     * 启用模式开关（2026-12-27 建立，2026-12-29 语义更新）。
+     *
+     *   "reboot"  = 重启模式：生成 PNG → 改写 framework-res 14 项资源
      *               → recovery 安装 → 重启生效。默认，正式生产路线。
-     *   "noreboot"= 免重启：生成 PNG → App 常驻悬浮层直接显示，不重启设备。
+     *   "noreboot"= 免重启模式：生成 PNG → root 写入运行时目录
+     *               → LSPosed hook 系统原生 LunarCalendarView 显示，不重启。
+     *
+     * ★ 2026-12-29 语义变更（路线决策）：
+     *   免重启模式**不再**用 App 自建悬浮层（原 StandbyCalendarService），
+     *   那条路线已作废并删除。免重启模式现在对接**路线丙**：
+     *   LSPosed hook 系统原生 LunarCalendarView，
+     *   接管系统自己那条显示链。详见 docs/ROUTE-DECISION-2026-12-29.md
      */
     private static final String KEY_DISPLAY_MODE = "display_mode";
 

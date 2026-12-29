@@ -42,7 +42,7 @@ def main():
     updater = read("CalendarUpdater.java")
     receiver = read("UpdateReceiver.java")
     status = read("StatusActivity.java")
-    noreboot = read("NorebootUpdater.java")
+    noreboot = read("RouteCUpdater.java")
     store = read("StateStore.java")
     source = read("WallpaperSource.java")
 
@@ -78,9 +78,9 @@ def main():
         "SRC_SCHEDULED" in updater and "SRC_SCHEDULED" in receiver))
 
     print()
-    print("=== D. 免重启链也统一走 WallpaperSource ===")
+    print("=== D. 免重启链（路线丙）也统一走 WallpaperSource ===")
     results.append(check(
-        "NorebootUpdater 调 WallpaperSource.build",
+        "RouteCUpdater 调 WallpaperSource.build",
         "WallpaperSource.build" in noreboot))
 
     print()
