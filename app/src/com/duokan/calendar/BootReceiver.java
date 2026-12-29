@@ -91,7 +91,7 @@ public class BootReceiver extends BroadcastReceiver {
         }
 
         // ★ 2026-12-29 修 BUG：删除了重复的 scheduleDaily 调用。
-        //   闹钟已在上面统一排过一次（两种模式都需要），
+        //   闹钟已在上面统一排过一次（仅重启模式排），
         //   原来这里又排了一次 —— 重复排虽不致命（同一 PendingIntent 覆盖），
         //   但白白多做一次 IO 和一次 SharedPreferences 写。
         //

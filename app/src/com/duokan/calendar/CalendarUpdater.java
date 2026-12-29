@@ -201,6 +201,12 @@ public class CalendarUpdater {
 
     /** 排下一次闹钟；hour/minute 指定的时刻若已过则顺延到明天。 */
     public static void scheduleDaily(Context ctx, int hour, int minute) {
+        // ★ 2026-12-29：免重启模式一律不排闹钟（老大明确要求）。
+        //   在最底层加这道闸 —— 免重启模式下无论谁调用都不会排上。
+        if (StateStore.isNorebootMode(ctx)) {
+            Log.i(TAG, "免重启模式：不排每日闹钟");
+            return;
+        }
         AlarmManager am = (AlarmManager) ctx.getSystemService(Context.ALARM_SERVICE);
         if (am == null) {
             Log.e(TAG, "no AlarmManager");
@@ -286,6 +292,13 @@ public class CalendarUpdater {
      *   2. BootReceiver 开机时（设备重启后 AlarmManager 的闹钟会全部清空）
      */
     public static void rearmNextDay(Context ctx) {
+        // ★ 2026-12-29：免重启模式不排闹钟。
+        //   这里再加一道保险 —— 万一以后有新的调用方直接调 rearmNextDay，
+        //   也不会在免重启模式下偷偷把闹钟排上。
+        if (StateStore.isNorebootMode(ctx)) {
+            Log.i(TAG, "免重启模式：不重排每日闹钟");
+            return;
+        }
         try {
             scheduleDaily(ctx);
         } catch (Throwable t) {

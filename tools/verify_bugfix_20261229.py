@@ -373,6 +373,55 @@ check('刷新广播显式 setPackage("android")',
 check('UI 用「重启闹钟」', '"重启闹钟"' in _sa)
 check('UI 不再用「每日闹钟」', '"每日闹钟"' not in _sa)
 
+# --- K6 免重启与闹钟彻底解耦（老大 2026-12-29 明确要求） ---
+# 原则：闸门要加在【最底层】，而不是只靠调用方自觉。
+_cu = os.path.join(ROOT, 'app', 'src', 'com', 'duokan', 'calendar', 'CalendarUpdater.java')
+if os.path.exists(_cu):
+    _cu_c = strip_comments(open(_cu, encoding='utf-8').read())
+    check('CalendarUpdater 有 cancelDaily', 'public static void cancelDaily' in _cu_c)
+    check('applyScheduleForMode 按模式分流',
+          'applyScheduleForMode' in _cu_c
+          and 'cancelDaily' in _cu_c)
+    # 最底层闸门：scheduleDaily(ctx,h,m) 开头就判免重启
+    if 'public static void scheduleDaily(Context ctx, int hour, int minute)' in _cu_c:
+        _seg = _cu_c.split(
+            'public static void scheduleDaily(Context ctx, int hour, int minute)')[1][:700]
+        check('scheduleDaily 最底层就拒绝免重启模式',
+              'isNorebootMode' in _seg)
+    else:
+        check('scheduleDaily 最底层就拒绝免重启模式', False)
+    if 'public static void rearmNextDay(Context ctx)' in _cu_c:
+        _seg2 = _cu_c.split('public static void rearmNextDay(Context ctx)')[1][:700]
+        check('rearmNextDay 也拒绝免重启模式', 'isNorebootMode' in _seg2)
+    else:
+        check('rearmNextDay 也拒绝免重启模式', False)
+
+# BootReceiver：免重启分支必须先 return，才排闹钟
+if 'isNorebootMode' in _br and 'scheduleDaily(ctx)' in _br:
+    check('BootReceiver 免重启分支在排闹钟之前 return',
+          _br.find('isNorebootMode') < _br.find('scheduleDaily(ctx)'))
+else:
+    check('BootReceiver 免重启分支在排闹钟之前 return', False)
+
+# StateStore.setUpdateTime：免重启下不得排闹钟
+if 'isNorebootMode' in _ss:
+    check('StateStore.setUpdateTime 免重启下不排闹钟', True)
+else:
+    check('StateStore.setUpdateTime 免重启下不排闹钟', False)
+
+# UpdateReceiver：免重启下不得重排
+if 'isNorebootMode' in _ur:
+    check('UpdateReceiver 免重启下不重排闹钟', True)
+else:
+    check('UpdateReceiver 免重启下不重排闹钟', False)
+
+# PITFALLS 第 28 条必须标作废
+_pit = os.path.join(ROOT, 'docs', 'PITFALLS.md')
+if os.path.exists(_pit):
+    _pit_c = open(_pit, encoding='utf-8').read()
+    check('PITFALLS「免重启也必须排每日闹钟」已标作废',
+          '已作废' in _pit_c)
+
 print()
 print('=' * 60)
 for d in PASS:
