@@ -487,6 +487,47 @@ if os.path.exists(_sa):
     check('预览底色走 UiKit.PREVIEW_BOX（不再是硬编码 0xFF111111）',
           '0xFF111111' not in _sa_c)
 
+# --- N2 设置页白底方案定稿锁定（2026-12-29 老大确认定稿） ---
+#   定稿文档：docs/UI-DESIGN-FINAL-2026-12-29.md
+_uk = os.path.join(ROOT, 'app', 'src', 'com', 'duokan', 'calendar', 'UiKit.java')
+if os.path.exists(_uk):
+    _uk_c = strip_comments(open(_uk, encoding='utf-8').read())
+    # N2a: 白底令牌
+    check('BG 纯白', re.search(r'int BG\s*=\s*0xFFFFFFFF', _uk_c) is not None)
+    check('INK_1 近黑', re.search(r'int INK_1\s*=\s*0xFF1A1A1A', _uk_c) is not None)
+    check('INK_2 中灰', re.search(r'int INK_2\s*=\s*0xFF6B6B6B', _uk_c) is not None)
+    check('INK_3 浅灰', re.search(r'int INK_3\s*=\s*0xFF9E9E9E', _uk_c) is not None)
+    check('HAIRLINE 分割线', re.search(r'int HAIRLINE\s*=\s*0xFFE4E4E4', _uk_c) is not None)
+    check('CHIP 极浅灰底', re.search(r'int CHIP\s*=\s*0xFFF0F0F0', _uk_c) is not None)
+    check('SELECTED 浅灰底', re.search(r'int SELECTED\s*=\s*0xFFE0E0E0', _uk_c) is not None)
+    check('无深色底残留（BG 不再是纯黑）',
+          re.search(r'int BG\s*=\s*0xFF000000', _uk_c) is None)
+    # N2b: 按钮层级 —— 立即重启必须是主按钮（黑底白字），生成预览是次按钮
+    _mb = re.search(r'static TextView primaryButton.*?\n    \}', _uk_c, re.S)
+    _gb = re.search(r'static TextView ghostButton.*?\n    \}', _uk_c, re.S)
+    check('主按钮 = 黑底白字',
+          _mb is not None and 'INVERSE_BG' in _mb.group(0)
+          and 'INVERSE_INK' in _mb.group(0))
+    check('次按钮 = 浅灰实底（老大要求按钮加背景色）',
+          _gb is not None and 'round(CHIP' in _gb.group(0)
+          and 'setStroke' not in _gb.group(0))
+    # N2c: StatusActivity 里按钮的主次不能颠倒
+    if os.path.exists(_sa):
+        check('立即重启用 primaryButton（主操作）',
+              re.search(r'btnReboot\s*=\s*UiKit\.primaryButton', _sa_c) is not None)
+        check('生成预览用 ghostButton（辅助操作）',
+              re.search(r'btnUpdate\s*=\s*UiKit\.ghostButton', _sa_c) is not None)
+    # N2d: ActionBar 已隐藏，主题用 NoActionBar
+    _mf = os.path.join(ROOT, 'app', 'AndroidManifest.xml')
+    if os.path.exists(_mf):
+        _mf_c = open(_mf, encoding='utf-8').read()
+        check('StatusActivity 主题为 Light.NoActionBar',
+              'Theme.DeviceDefault.Light.NoActionBar' in _mf_c)
+    # N2e: 分段控件选中态规则统一走 applySegmentState
+    check('分段控件选中态统一走 applySegmentState',
+          'applySegmentState' in _uk_c
+          and re.search(r'segCalendar\.setBackground', _sa_c) is None)
+
 print()
 print('=' * 60)
 for d in PASS:
