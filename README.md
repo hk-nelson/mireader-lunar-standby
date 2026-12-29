@@ -1,5 +1,9 @@
 # 小米多看 Pro — 息屏农历日历（每日自动更新）
 
+> **正式版 v1.0.0**　·　发布日期 2026-12-29　·　tag `v1.0.0`
+> 分支策略、回退方式、正式版与测试版的隔离规则见
+> [`docs/VERSION-POLICY.md`](docs/VERSION-POLICY.md)
+
 把小米多看电纸书（MiBook Pro / `virgo-perf1`）的息屏画面换成农历日历，
 **每天自动更新，不需要电脑、不需要 USB 线**。
 
@@ -124,6 +128,69 @@ adb shell am broadcast -a com.duokan.calendar.action.SET_TIME \
 
 ---
 
+## 息屏壁纸种类开关（v1.0.0 新增）
+
+息屏画面可以选两类：
+
+- **日历** —— 黑底农历图，App 每天自动生成（默认）
+- **照片** —— 你预先导入的图片
+
+### 怎么用
+
+```text
+1. 把图片放进外置存储根目录的 MireaderWallpaper/ 文件夹
+   （adb push a.jpg /sdcard/MireaderWallpaper/）
+2. 打开 App →「息屏壁纸种类」→ 点一下切到「照片」
+3. 「照片选择」按钮点一下换下一张
+4. 下次重启生效
+```
+
+### 「重启时生效」是怎么做到的
+
+开关本身只写状态，**不立即生效**。真正读取发生在「生成壁纸」那一刻：
+
+```text
+手动重启   → StatusActivity → CalendarUpdater.run(SRC_MANUAL, force=true)
+             → RecoveryUpdater.runFull → prepareOnly → WallpaperSource.build ← 读开关
+闹钟定时   → UpdateReceiver → CalendarUpdater.run(SRC_SCHEDULED)
+             → RecoveryUpdater.runFull → prepareOnly → WallpaperSource.build ← 读开关
+```
+
+两条路径汇聚到同一个 `prepareOnly`，只改一处就够，
+不会出现「手动生效、定时不生效」的漏改。
+
+### 照片的处理
+
+照片会先读 EXIF 方向（手机拍的竖图才正），再等比缩放居中裁切铺满
+1404×1872，最后**量化到 16 级灰阶**——因为 e-ink 只有 16 级灰，
+不量化会出现色阶断层（一片片脏斑）。
+
+照片读不出来时**自动回落到日历壁纸**，不会白屏也不会变砖。
+
+### 校验
+
+```bash
+python3 tools/verify_wallpaper_switch.py
+```
+
+静态链路校验 15 项，当前 **15 / 15 通过**。
+（这是静态验证，不等于实机显示验证。）
+
+---
+
+## 回退
+
+```bash
+./tools/rollback.sh check   # 看当前状态
+./tools/rollback.sh apk     # 只换回 App（日常用这个）
+./tools/rollback.sh state   # 清空 App 状态
+./tools/rollback.sh full    # 完整回退（App + vdex 原版，需确认）
+```
+
+详见 [`docs/VERSION-POLICY.md`](docs/VERSION-POLICY.md)。
+
+---
+
 ## 只想生成一张图？（Mac 端，不改设备）
 
 ```bash
@@ -191,7 +258,7 @@ reference/images/                 视觉基准与实机效果图
 | [docs/FIX-screensaver-no-reboot.md](docs/FIX-screensaver-no-reboot.md) | 「息屏状态闹钟到点不重启」的根因与修复（wakelock + goAsync） |
 | [docs/FIX-suspend-text-color-cycle.md](docs/FIX-suspend-text-color-cycle.md) | **息屏日期文字「灰灰灰白」周期问题**：根因、单字节 dex 补丁、刷入与验收 |
 | [docs/FIX-always-reboot-on-alarm.md](docs/FIX-always-reboot-on-alarm.md) | 「闹钟到点必重启」的行为改动与验证 |
-| [docs/ROUTE-C-LSPOSED-HOOK.md](docs/ROUTE-C-LSPOSED-HOOK.md) | **路线丙：LSPosed hook 原生息屏链** —— 可行性报告与落地方案（有同设备同固件先例） |
+| [docs/route-c/ROUTE-C-LSPOSED-HOOK.md](docs/route-c/ROUTE-C-LSPOSED-HOOK.md) | **路线丙：LSPosed hook 原生息屏链** —— 可行性报告与落地方案（有同设备同固件先例） |
 
 ---
 
@@ -243,8 +310,18 @@ App 界面里有开关，默认是 **重启（方案 A）**。
 
 | 模式 | 链路 | 每日更新机制 | 状态 |
 |------|------|-------------|------|
-| **重启（方案 A，默认）** | 生成 PNG → 改写 framework-res 14 项资源 → recovery 安装 → 重启生效 | AlarmManager 精确闹钟 | ✅ **正式可用**，零视觉差异 |
+| **重启（方案 A，默认）** | 生成 PNG → 改写 framework-res 14 项资源 → recovery 安装 → 重启生效 | AlarmManager 精确闹钟 | ✅ **正式版 v1.0.0**，零视觉差异 |
 | ~~免重启~~ | 生成 PNG → App 常驻前台服务 + 悬浮层直接显示 | AlarmManager 精确闹钟 → 生成 PNG → 重载悬浮层 | ❌ **已判定失败，不建议使用** |
+
+### 版本定位
+
+```text
+正式版 v1.0.0  =  重启（方案 A）          ← tag v1.0.0，分支 main / release/v1.0.0
+测试版         =  路线丙（LSPosed hook）  ← 分支 route-c/lsposed-hook，研究中
+```
+
+路线丙在**独立分支**继续研究，不改动正式版；失败或变砖不影响正式版使用。
+隔离规则见 [`docs/VERSION-POLICY.md`](docs/VERSION-POLICY.md)。
 
 ### 免重启路线为什么被判定失败
 
@@ -266,7 +343,9 @@ App 界面里有开关，默认是 **重启（方案 A）**。
 厂商 `setCustomerWallPaper`（`showCustomWallPaper()` 恒 false）、
 运行时重载 framework 资源（Android 8.1 无 `updateResourcesForPath`）。
 
-### 下一条路线：路线丙（LSPosed hook 原生息屏链）
+### 测试版路线：路线丙（LSPosed hook 原生息屏链）
+
+> 定位：**测试版**，在 `route-c/lsposed-hook` 分支研究，不影响正式版。
 
 不另建显示链，而是**接管系统自己那条链** —— 在 `system_server` 内 hook
 `android.widget.LunarCalendarView` 构造函数，用 `setImageBitmap()` 换掉静态资源。
@@ -281,7 +360,7 @@ Root（Magisk patch 自己的 boot）
 
 **有同设备同固件的第三方实机先例**（`virgo-perf1` / `20220615-182206`），
 本机 dex 解析确认 hook 签名一致。方案见
-[`docs/ROUTE-C-LSPOSED-HOOK.md`](docs/ROUTE-C-LSPOSED-HOOK.md)。
+[`docs/route-c/ROUTE-C-LSPOSED-HOOK.md`](docs/route-c/ROUTE-C-LSPOSED-HOOK.md)。
 
 > 免重启模式**不模拟**系统的壁纸轮换（`photo5..8` 索引），
 > 也不覆盖横屏资源。方案 A 更稳，推荐日常使用。
