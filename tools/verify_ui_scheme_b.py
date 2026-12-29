@@ -1,0 +1,98 @@
+#!/usr/bin/env python3
+"""
+方案 B UI 结构静态检查（2026-12-29）。
+
+验证的是「代码里确实存在这些结构和入口」，不是显示效果。
+显示效果以实机为准。
+"""
+import os, re, sys
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+SRC = os.path.join(ROOT, "app", "src", "com", "duokan", "calendar")
+
+ok = 0
+fail = 0
+
+
+def check(name, cond, detail=""):
+    global ok, fail
+    if cond:
+        print(f"  PASS  {name}")
+        ok += 1
+    else:
+        print(f"  FAIL  {name}   {detail}")
+        fail += 1
+
+
+def read(fn):
+    p = os.path.join(SRC, fn)
+    if not os.path.exists(p):
+        return ""
+    return open(p, encoding="utf-8").read()
+
+
+act = read("StatusActivity.java")
+kit = read("UiKit.java")
+# Manifest 在 app/ 根目录，不在 src 目录下
+_man_path = os.path.join(ROOT, "app", "AndroidManifest.xml")
+man = open(_man_path, encoding="utf-8").read() if os.path.exists(_man_path) else ""
+
+print("=== A. 应用改名 ===")
+check("Manifest label = 熄屏壁纸", 'android:label="熄屏壁纸"' in man)
+check("SettingsActivity/Service label = 熄屏壁纸",
+      man.count('android:label="熄屏壁纸"') >= 2)
+check("界面标题 = 熄屏壁纸", 'UiKit.title(this, "熄屏壁纸")' in act)
+check("旧名「日历息屏」已清除", "日历息屏" not in man and "日历息屏" not in act)
+
+print()
+print("=== B. 方案 B 结构：预览 + 分段 + 列表 ===")
+check("有顶部预览区", "addPreview" in act and "ImageView" in act)
+check("有分段控件（壁纸种类）", "UiKit.segmented" in act)
+check("分段两段 = 日历/照片",
+      'new String[]{"日历", "照片"}' in act)
+check("有卡片容器", "UiKit.card" in act)
+check("有脚注", "UiKit.footnote" in act)
+check("分段选中态会刷新", "updateValues" in act)
+
+print()
+print("=== C. ★ 闹钟入口必须在界面上 ===")
+check("有「每日闹钟」这一行", '"每日闹钟"' in act)
+check("闹钟行可点击 → 时间选择器", "showTimePicker" in act)
+check("调用 TimePickerDialog", "TimePickerDialog" in act)
+check("写回 StateStore.setUpdateTime", "StateStore.setUpdateTime" in act)
+check("改完立刻重排闹钟", "CalendarUpdater.scheduleDaily" in act)
+check("闹钟当前值显示在行内", "valAlarm" in act and "updateHour" in act)
+check("辅助文案说明闹钟作用", "到点自动更新" in act)
+
+print()
+print("=== D. 其它功能入口没丢 ===")
+check("壁纸种类切换（日历/照片）", "setWallpaperType" in act)
+check("照片选择（切下一张）", "pickNextPhoto" in act)
+check("显示模式切换", "toggleDisplayMode" in act)
+check("立即更新一次", "runManualUpdate" in act)
+check("立即重启", "runRebootUpdate" in act)
+
+print()
+print("=== E. 暗色设计令牌 ===")
+for tok in ["BG", "CARD", "INK_1", "INK_2", "INK_3", "HAIRLINE", "SELECTED"]:
+    check(f"令牌 {tok} 存在", f"int {tok}" in kit)
+check("背景为纯黑", "0xFF000000" in kit)
+check("选中值用浅灰非纯白", "0xFFE8E8E8" in kit)
+check("无彩色（无 RGB 彩色常量）",
+      not re.search(r"0xFF(?!000000|FFFFFF|E8E8E8|141414|262626|9A9A9A|5E5E5E|1C1C1C|111111|2B2B2B)[0-9A-F]{2}(?![0-9A-F]{2}])",
+                    kit.replace("0x00000000", "").replace("0xFF2B2B2B", "")),
+      "检测到彩色常量")
+
+print()
+print("=== F. 功能逻辑保留 ===")
+check("手动生成走 WallpaperSource.build", "WallpaperSource.build" in act)
+check("重启更新走 CalendarUpdater.run", "CalendarUpdater.run" in act)
+check("手动更新用 SRC_MANUAL", "SRC_MANUAL" in act)
+check("开机补排闹钟", "applyScheduleForMode" in act)
+check("预览导出保留", "mireader_standby_preview.png" in act)
+check("onResume 补排闹钟", "onResume" in act)
+
+print()
+print("=" * 52)
+print(f"结果：{ok} / {ok + fail} 通过" + ("" if fail == 0 else f"   ★ {fail} 项失败"))
+sys.exit(0 if fail == 0 else 1)

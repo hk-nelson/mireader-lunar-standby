@@ -63,7 +63,7 @@ adb shell dumpsys package com.duokan.calendar | grep -E "userId|sharedUser"
 
 **方式 A：状态面板（推荐，无需 adb）**
 
-在设备上打开「日历息屏」App，点「立即更新（会重启设备）」。
+在设备上打开「熄屏壁纸」App，点「立即更新（会重启设备）」。
 
 **方式 B：adb 广播（需 App 编译时把 `UpdateReceiver` 改成 `android:exported="true"`）**
 
@@ -143,7 +143,7 @@ adb shell am broadcast -a com.duokan.calendar.action.SET_TIME \
   --ei hour 6 --ei minute 10 -n com.duokan.calendar/.SetTimeReceiver
 ```
 
-或直接在设备上打开「日历息屏」App，点底部的时刻按钮。
+或直接在设备上打开「熄屏壁纸」App，点底部的时刻按钮。
 
 ---
 

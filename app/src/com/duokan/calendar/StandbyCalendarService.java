@@ -24,7 +24,7 @@ import android.widget.ImageView;
 import java.lang.reflect.Field;
 
 /**
- * 息屏日历常驻服务 —— 「免重启自动更新」正式实现。
+ * 熄屏壁纸常驻服务 —— 「免重启自动更新」正式实现。
  *
  * 一、原理
  * =========
@@ -157,8 +157,8 @@ public class StandbyCalendarService extends Service {
             NotificationChannel channel = null;
             if (android.os.Build.VERSION.SDK_INT >= 26) {
                 channel = new NotificationChannel(
-                        CHANNEL_ID, "息屏日历常驻", NotificationManager.IMPORTANCE_MIN);
-                channel.setDescription("息屏日历常驻服务运行状态");
+                        CHANNEL_ID, "熄屏壁纸常驻", NotificationManager.IMPORTANCE_MIN);
+                channel.setDescription("熄屏壁纸常驻服务运行状态");
                 channel.setShowBadge(false);
                 nm.createNotificationChannel(channel);
             }

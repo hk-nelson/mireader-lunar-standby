@@ -15,12 +15,12 @@
 
     <application
         android:name=".CalendarApp"
-        android:label="日历息屏"
+        android:label="熄屏壁纸"
         android:allowBackup="false"
         android:persistent="true">
 
         <!--
-            息屏日历常驻服务：免重启自动更新的主实现。
+            熄屏壁纸常驻服务：免重启自动更新的主实现。
 
             ★ 坑（2026-12-27 实测）：
               这个 service 在设备上一直起不来 ——
@@ -138,7 +138,7 @@
         <activity
             android:name=".StatusActivity"
             android:exported="true"
-            android:label="日历息屏"
+            android:label="熄屏壁纸"
             android:launchMode="singleTask">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
