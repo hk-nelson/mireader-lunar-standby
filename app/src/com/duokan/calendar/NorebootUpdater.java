@@ -64,9 +64,16 @@ public class NorebootUpdater {
             Log.i(TAG, "=== noreboot update start " + StateStore.today()
                     + (y > 0 ? (" 目标日期=" + y + "-" + m + "-" + d) : "") + " ===");
 
-            Bitmap bmp = (y > 0)
-                    ? DarkCalendarBuilder.build(ctx, y, m, d)
-                    : DarkCalendarBuilder.build(ctx);
+            Bitmap bmp;
+            if (y > 0) {
+                // 指定日期：只对日历壁纸有意义（照片与日期无关）
+                bmp = StateStore.isPhotoWallpaper(ctx)
+                        ? WallpaperSource.build(ctx)
+                        : DarkCalendarBuilder.build(ctx, y, m, d);
+            } else {
+                // ★ 2026-12-29：统一走 WallpaperSource，按壁纸种类开关分派
+                bmp = WallpaperSource.build(ctx);
+            }
             if (bmp == null) {
                 Log.e(TAG, "build returned null");
                 StateStore.markAttempt(ctx, false);

@@ -110,8 +110,22 @@ public class RecoveryUpdater {
         Result r = new Result();
         try {
             r.step = "render";
-            Bitmap bmp = DarkCalendarBuilder.build(ctx);
-            File png = DarkCalendarBuilder.writePng(ctx, bmp, "today_dark.png");
+            // ★ 2026-12-29 正式版 v1.0.0：改用 WallpaperSource，
+            //   它按当前「壁纸种类」开关决定生成日历图还是照片图。
+            //
+            //   ★ 为什么这里改就够（两条重启路径都生效）：
+            //     手动重启   → StatusActivity → CalendarUpdater.run(SRC_MANUAL)
+            //                → RecoveryUpdater.runFull → prepareOnly ← 这里
+            //     闹钟定时   → UpdateReceiver → CalendarUpdater.run(SRC_SCHEDULED)
+            //                → RecoveryUpdater.runFull → prepareOnly ← 这里
+            //     两条路径最终都汇聚到 prepareOnly，只改一处就够，
+            //     不会出现「手动生效、定时不生效」的漏改。
+            Bitmap bmp = WallpaperSource.build(ctx);
+            if (bmp == null) {
+                r.message = "wallpaper build failed";
+                return r;
+            }
+            File png = WallpaperSource.writeWallpaperPng(ctx, bmp, "today_dark.png");
             Log.i(TAG, "png size=" + png.length());
 
             r.step = "read framework-res";

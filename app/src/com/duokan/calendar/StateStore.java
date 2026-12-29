@@ -72,9 +72,30 @@ public class StateStore {
      */
     private static final String KEY_DISPLAY_MODE = "display_mode";
 
+    /**
+     * 息屏壁纸种类（2026-12-29，正式版 v1.0.0 新增）。
+     *   "calendar" = 日历壁纸（黑底农历图，由 App 每日生成）—— 默认
+     *   "photo"    = 照片壁纸（用户预先导入 /sdcard/MireaderWallpaper/ 里的图）
+     *
+     * ★ 生效时机：重启时。
+     *   开关本身只写状态；真正读取是在「生成壁纸」那一刻
+     *   （WallpaperSource.build），而生成发生在 recovery 重启链里，
+     *   所以手动重启和闹钟定时重启都会带上最新的选择。
+     */
+    private static final String KEY_WALLPAPER_TYPE = "wallpaper_type";
+    /**
+     * 照片壁纸当前选中的照片序号（2026-12-29）。
+     * 对应 WallpaperSource.listPhotos() 返回数组的下标。
+     */
+    private static final String KEY_PHOTO_INDEX = "photo_index";
+
     /** 显示模式取值 */
     public static final String MODE_REBOOT = "reboot";
     public static final String MODE_NOREBOOT = "noreboot";
+
+    /** 壁纸种类取值 */
+    public static final String WALLPAPER_CALENDAR = "calendar";
+    public static final String WALLPAPER_PHOTO = "photo";
 
     /**
      * 连续失败达到这个天数后触发熔断（防重启循环）。
@@ -622,5 +643,67 @@ public class StateStore {
         }
         SharedPreferences sp = ctx.getSharedPreferences(PREF, Context.MODE_PRIVATE);
         sp.edit().putString(KEY_DISPLAY_MODE, mode).apply();
+    }
+
+    // ---------------- 息屏壁纸种类开关（日历 / 照片）----------------
+    //
+    // ★ 2026-12-29 正式版 v1.0.0 新增。
+    //   用户要求：「增加开关，选择壁纸的种类，一类是预先导入的照片，
+    //              一类是目前的日历壁纸。这个开关应该在重启时生效。」
+
+    /**
+     * 读当前息屏壁纸种类。
+     *
+     * ★ 默认 "calendar"（日历壁纸）—— 保持与 v1.0.0 之前的行为完全一致，
+     *   升级到正式版不会改变任何人的现有显示效果。
+     *   非法值也回落到 calendar（宁可显示日历，也不要白屏）。
+     */
+    public static String wallpaperType(Context ctx) {
+        SharedPreferences sp = ctx.getSharedPreferences(PREF, Context.MODE_PRIVATE);
+        String t = sp.getString(KEY_WALLPAPER_TYPE, WALLPAPER_CALENDAR);
+        if (WALLPAPER_PHOTO.equals(t)) return WALLPAPER_PHOTO;
+        return WALLPAPER_CALENDAR;
+    }
+
+    /** 是否为照片壁纸 */
+    public static boolean isPhotoWallpaper(Context ctx) {
+        return WALLPAPER_PHOTO.equals(wallpaperType(ctx));
+    }
+
+    /** 是否为日历壁纸（默认） */
+    public static boolean isCalendarWallpaper(Context ctx) {
+        return WALLPAPER_CALENDAR.equals(wallpaperType(ctx));
+    }
+
+    /**
+     * 切换息屏壁纸种类。
+     *
+     * ★ 只写状态，不立刻生效 —— 用户要求「重启时生效」。
+     *   真正的读取点在 WallpaperSource.build()，
+     *   而它位于 recovery 重启链里，所以手动重启与闹钟定时重启
+     *   两条路径都会带上最新选择。
+     *
+     * @param type "calendar" 或 "photo"
+     */
+    public static void setWallpaperType(Context ctx, String type) {
+        if (!WALLPAPER_CALENDAR.equals(type) && !WALLPAPER_PHOTO.equals(type)) {
+            throw new IllegalArgumentException("bad wallpaper type: " + type);
+        }
+        SharedPreferences sp = ctx.getSharedPreferences(PREF, Context.MODE_PRIVATE);
+        sp.edit().putString(KEY_WALLPAPER_TYPE, type).apply();
+    }
+
+    /** 读照片壁纸当前选中的照片序号 */
+    public static int photoIndex(Context ctx) {
+        SharedPreferences sp = ctx.getSharedPreferences(PREF, Context.MODE_PRIVATE);
+        int i = sp.getInt(KEY_PHOTO_INDEX, 0);
+        return i < 0 ? 0 : i;
+    }
+
+    /** 设置照片壁纸当前选中的照片序号 */
+    public static void setPhotoIndex(Context ctx, int index) {
+        if (index < 0) index = 0;
+        SharedPreferences sp = ctx.getSharedPreferences(PREF, Context.MODE_PRIVATE);
+        sp.edit().putInt(KEY_PHOTO_INDEX, index).commit();
     }
 }

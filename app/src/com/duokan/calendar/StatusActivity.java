@@ -182,6 +182,57 @@ public class StatusActivity extends Activity {
         root.addView(btnMode);
         updateModeButton(btnMode);
 
+        // ---------- 息屏壁纸种类开关（日历 / 照片）----------
+        // ★ 2026-12-29 正式版 v1.0.0。
+        //   用户要求：开关在【重启时】生效，不是点一下就变。
+        //   所以这里只写状态，不触发任何更新；下次重启时统一生效。
+        TextView lblWall = new TextView(this);
+        lblWall.setText("息屏壁纸种类");
+        lblWall.setTextSize(15);
+        lblWall.setPadding(0, 30, 0, 8);
+        root.addView(lblWall);
+
+        final Button btnWall = new Button(this);
+        btnWall.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                // 在「日历」与「照片」之间切换
+                String cur = StateStore.wallpaperType(StatusActivity.this);
+                String next = StateStore.WALLPAPER_PHOTO.equals(cur)
+                        ? StateStore.WALLPAPER_CALENDAR
+                        : StateStore.WALLPAPER_PHOTO;
+                StateStore.setWallpaperType(getApplicationContext(), next);
+                updateWallpaperButton(btnWall);
+                refresh();
+            }
+        });
+        root.addView(btnWall);
+        updateWallpaperButton(btnWall);
+
+        // ---------- 照片选择（仅照片模式下可用）----------
+        final Button btnPhoto = new Button(this);
+        btnPhoto.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                String[] names = WallpaperSource.listPhotos(getApplicationContext());
+                if (names.length == 0) {
+                    info.setText("没有找到照片。\n\n请把图片放到：\n"
+                            + WallpaperSource.PHOTO_DIR_NAME + "/\n"
+                            + "（外置存储根目录）\n\n" + describe());
+                    return;
+                }
+                int cur = StateStore.photoIndex(getApplicationContext());
+                if (cur < 0 || cur >= names.length) cur = 0;
+                // 循环：点到末尾回到第一张
+                int next = (cur + 1) % names.length;
+                StateStore.setPhotoIndex(getApplicationContext(), next);
+                updateWallpaperButton(btnWall);
+                refresh();
+            }
+        });
+        root.addView(btnPhoto);
+        updatePhotoButton(btnPhoto);
+
         // ---------- 修改每日自动更新时刻 ----------
         // 实际使用中这个时刻经常要调（比如「睡前 5 分钟」换「早起后」），
         // 所以在面板上直接改，不用每次走 adb。
@@ -295,6 +346,49 @@ public class StatusActivity extends Activity {
     }
 
     /**
+     * 刷新「息屏壁纸种类」按钮文案（2026-12-29 正式版 v1.0.0）。
+     *
+     * 文案要点：
+     *   1. 当前是哪种；
+     *   2. 点一下会变成哪种；
+     *   3. 明确写「重启时生效」，免得老大以为点一下画面就变了。
+     */
+    private void updateWallpaperButton(Button btnWall) {
+        if (btnWall == null) return;
+        boolean photo = StateStore.isPhotoWallpaper(this);
+        btnWall.setText(photo
+                ? "当前：照片（点击切换为「日历」）\n"
+                  + "重启时生效：下次重启后，息屏显示预先导入的照片。"
+                : "当前：日历（点击切换为「照片」）\n"
+                  + "重启时生效：下次重启后，息屏显示预先导入的照片。");
+    }
+
+    /**
+     * 刷新「照片选择」按钮文案（2026-12-29 正式版 v1.0.0）。
+     *
+     * 照片模式下才显示「选下一张」；日历模式下提示照片目录在哪。
+     */
+    private void updatePhotoButton(Button btnPhoto) {
+        if (btnPhoto == null) return;
+        String[] names = WallpaperSource.listPhotos(getApplicationContext());
+        if (!StateStore.isPhotoWallpaper(this)) {
+            btnPhoto.setText("照片目录：" + WallpaperSource.PHOTO_DIR_NAME
+                    + "/\n"
+                    + "当前有 " + names.length + " 张照片（切换到照片模式后可选）");
+            return;
+        }
+        if (names.length == 0) {
+            btnPhoto.setText("未找到照片（将回落到日历壁纸）\n"
+                    + "请把图片放到 /sdcard/" + WallpaperSource.PHOTO_DIR_NAME + "/");
+            return;
+        }
+        int i = StateStore.photoIndex(getApplicationContext());
+        if (i < 0 || i >= names.length) i = 0;
+        btnPhoto.setText("当前照片：" + names[i]
+                + "（点击切换下一张，共 " + names.length + " 张）");
+    }
+
+    /**
      * 把生成的息屏图导出到 /sdcard/mireader_standby_preview.png。
      *
      * 用途：真机核对画面（息屏帧无法用 screencap 抓到），
@@ -318,6 +412,7 @@ public class StatusActivity extends Activity {
         sb.append("显示模式：")
                 .append(noreboot ? "免重启" : "重启（方案 A）")
                 .append('\n');
+        sb.append("壁纸种类：").append(WallpaperSource.typeLabel(this)).append('\n');
         sb.append("今天：").append(StateStore.today()).append('\n');
         try {
             java.util.Calendar c = java.util.Calendar.getInstance();
