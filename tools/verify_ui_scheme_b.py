@@ -100,7 +100,7 @@ for tok in ["BG", "CARD", "CHIP", "INK_1", "INK_2", "INK_3", "HAIRLINE",
 check("背景为纯白", "0xFFFFFFFF" in kit)
 check("主文案为近黑", "0xFF1A1A1A" in kit)
 check("选中值用浅灰非纯白", "0xFFE0E0E0" in kit)
-check("次按钮有浅灰底色（老大要求按钮加背景色）",
+check("次按钮有浅灰底色（设计要求按钮加背景色）",
       "static TextView ghostButton" in kit
       and re.search(r"ghostButton\(Context c, String text\).*?round\(CHIP", kit, re.S) is not None)
 check("主按钮为黑底白字", "round(INVERSE_BG" in kit and "INVERSE_INK" in kit)

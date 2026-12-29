@@ -11,7 +11,7 @@ build_ota_vdex.py —— 打包「替换 services.vdex」的 OTA 包（recovery 
   · 失败可回滚（先备份原件，回滚包用同一套脚本反向拷回）
   · 回读 md5 写到 /cache/mib/ 并 chmod 777 —— Android 侧 uid1000 可读
 
-recovery 侧硬约束（见 docs/PITFALLS.md）：
+recovery 侧硬约束：
   · /system/bin/toybox 在 /system 未挂载时不存在
     → 必须先 mount("/system") 再 run_program
   · run_program 不经过 shell → 重定向/&&/管道全失效，只能用 cp/chmod/mkdir

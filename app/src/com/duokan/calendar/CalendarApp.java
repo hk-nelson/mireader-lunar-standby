@@ -27,7 +27,7 @@ public class CalendarApp extends Application {
     public void onCreate() {
         super.onCreate();
         try {
-            // ★ 2026-12-29 路线决策修正（老大明确要求）：
+            // ★ 2026-12-29 路线决策修正：
             //   「免重启模式跟闹钟无关」。
             //
             //   applyScheduleForMode 按当前启用模式分流：

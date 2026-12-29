@@ -134,7 +134,9 @@ tag=*walarm*:com.duokan.calendar.action.UPDATE
 
 **`window` 必须是 0。** 如果看到 `window=+18h0m0s0ms`，
 说明用的是 `setInexactRepeating`，闹钟**不会准时触发**。
-详见 [PITFALLS.md 第 19 节](PITFALLS.md#19-setinexactrepeating-在-android-81-上会被加-18-小时窗口)。
+
+Android 8.1 上 `setInexactRepeating` 会被系统加 18 小时窗口，
+因此本项目只用 `setExactAndAllowWhileIdle`。
 
 改每日更新时刻：
 
@@ -210,7 +212,8 @@ Unable to launch app ... process is bad
 ```
 
 → 前台服务通知缺 `NotificationChannel`，`startForeground()` 抛异常导致进程崩溃。
-详见 [PITFALLS.md 第 21 节](PITFALLS.md#21-android-80-前台服务通知必须挂-notificationchannel)。
+
+Android 8.0 起前台服务必须挂 `NotificationChannel`，否则进程会被杀掉。
 
 ### `am startservice` 报 "Not found"
 
@@ -222,7 +225,7 @@ adb shell am start -n com.duokan.calendar/.StatusActivity   # 先提到前台
 adb shell am startservice -n com.duokan.calendar/.StandbyCalendarService
 ```
 
-修法见 [PITFALLS.md 第 20 节](PITFALLS.md#20-service-被-ams-静默跳过am-startservice-报-not-found-是假象)。
+处理方式：先启动 Activity 把进程提到前台，再启动 Service。
 
 ### 生成 PNG 失败
 

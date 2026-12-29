@@ -160,7 +160,7 @@ check('showTimePicker 不再重复调 scheduleDaily',
 print()
 print('=== H. 实测工具链完整性 ===')
 for fn in ['run_acceptance.sh', 'verify_apk_meta.sh', 'verify_preview_gray.py',
-           'preview_photo_pipeline.py', 'verify_sample_photos.py']:
+           'make_wallpaper.py', 'verify_sample_photos.py']:
     check(f'{fn} 存在', os.path.exists(os.path.join(ROOT, 'tools', fn)))
 
 # 样本照片必须齐全（随仓库分发，实测 s6 要用）
@@ -199,7 +199,7 @@ if bad_var:
     print('   变量名被吞:', bad_var)
 
 # -------------------------------------------------------------------
-# I. 不做壁纸轮播（2026-12-29 老大确认的设计决策）
+# I. 不做壁纸轮播（2026-12-29 确定的设计决策）
 #
 #   照片模式选哪张就一直显示哪张，不轮流。
 #   photoIndex 的唯一写入点必须只有 StatusActivity.pickNextPhoto()。
@@ -243,7 +243,7 @@ check('WallpaperSource 有「不做轮播」决策注释',
 # J. 免重启悬浮层路线已彻底删除（2026-12-29 路线决策）
 #
 #   主线改走路线丙（LSPosed hook 系统原生 LunarCalendarView）。
-#   老大明确要求「原来的悬浮层办法彻底删除」——
+#   决定「原来的悬浮层办法彻底删除」——
 #   不是冻结、不是标记，是文件本身不存在。
 #   这里锁住：六个文件必须已删除 + Manifest 不得再声明 + 决策文档必须在。
 # -------------------------------------------------------------------
@@ -291,7 +291,7 @@ check('UI 有重启模式选项', '"重启模式"' in _sa)
 check('UI 有免重启模式选项', '"免重启模式"' in _sa)
 check('UI 保留「壁纸种类」', '壁纸种类' in _sa)
 
-dec = os.path.join(ROOT, 'docs', 'ROUTE-DECISION-2026-12-29.md')
+dec = os.path.join(ROOT, 'docs', 'ROUTE-DECISION.md')
 check('路线决策文档存在', os.path.exists(dec))
 if os.path.exists(dec):
     d = open(dec, encoding='utf-8').read()
@@ -301,7 +301,7 @@ if os.path.exists(dec):
 # -------------------------------------------------------------------
 # K. 2026-12-29 第二轮审计修复（本轮架构大改后的 bug 修复）
 #
-#   K1 免重启模式完全不排闹钟（老大明确要求）
+#   K1 免重启模式完全不排闹钟（设计要求）
 #   K2 免重启模式补上失败熔断
 #   K3 root 命令改 argv 传参 + shell 转义，去掉裸 cp 回退
 #   K4 开机不重复排闹钟
@@ -373,7 +373,7 @@ check('刷新广播显式 setPackage("android")',
 check('UI 用「重启闹钟」', '"重启闹钟"' in _sa)
 check('UI 不再用「每日闹钟」', '"每日闹钟"' not in _sa)
 
-# --- K6 免重启与闹钟彻底解耦（老大 2026-12-29 明确要求） ---
+# --- K6 免重启与闹钟彻底解耦（2026-12-29 确定） ---
 # 原则：闸门要加在【最底层】，而不是只靠调用方自觉。
 _cu = os.path.join(ROOT, 'app', 'src', 'com', 'duokan', 'calendar', 'CalendarUpdater.java')
 if os.path.exists(_cu):
@@ -415,12 +415,8 @@ if 'isNorebootMode' in _ur:
 else:
     check('UpdateReceiver 免重启下不重排闹钟', False)
 
-# PITFALLS 第 28 条必须标作废
-_pit = os.path.join(ROOT, 'docs', 'PITFALLS.md')
-if os.path.exists(_pit):
-    _pit_c = open(_pit, encoding='utf-8').read()
-    check('PITFALLS「免重启也必须排每日闹钟」已标作废',
-          '已作废' in _pit_c)
+# 免重启不排闹钟的规则，只以源码为准（过程性文档已从公开仓移除）
+# 该规则由 K1 / K6 组直接检查源码，不再依赖 PITFALLS.md
 
 # --- L1 日历路径也必须做 16 级灰量化（2026-12-29 实测发现） ---
 _ws = os.path.join(ROOT, 'app', 'src', 'com', 'duokan', 'calendar', 'WallpaperSource.java')
@@ -528,8 +524,8 @@ if os.path.exists(_sa):
     check('预览底色走 UiKit.PREVIEW_BOX（不再是硬编码 0xFF111111）',
           '0xFF111111' not in _sa_c)
 
-# --- N2 设置页白底方案定稿锁定（2026-12-29 老大确认定稿） ---
-#   定稿文档：docs/UI-DESIGN-FINAL-2026-12-29.md
+# --- N2 设置页白底方案定稿锁定（2026-12-29 定稿） ---
+#   设计规范：README.md「设置页」章节
 _uk = os.path.join(ROOT, 'app', 'src', 'com', 'duokan', 'calendar', 'UiKit.java')
 if os.path.exists(_uk):
     _uk_c = strip_comments(open(_uk, encoding='utf-8').read())
@@ -549,7 +545,7 @@ if os.path.exists(_uk):
     check('主按钮 = 黑底白字',
           _mb is not None and 'INVERSE_BG' in _mb.group(0)
           and 'INVERSE_INK' in _mb.group(0))
-    check('次按钮 = 浅灰实底（老大要求按钮加背景色）',
+    check('次按钮 = 浅灰实底（设计要求按钮加背景色）',
           _gb is not None and 'round(CHIP' in _gb.group(0)
           and 'setStroke' not in _gb.group(0))
     # N2c: StatusActivity 里按钮的主次不能颠倒

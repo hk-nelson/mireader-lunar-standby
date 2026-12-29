@@ -201,7 +201,7 @@ public class CalendarUpdater {
 
     /** 排下一次闹钟；hour/minute 指定的时刻若已过则顺延到明天。 */
     public static void scheduleDaily(Context ctx, int hour, int minute) {
-        // ★ 2026-12-29：免重启模式一律不排闹钟（老大明确要求）。
+        // ★ 2026-12-29：免重启模式一律不排闹钟。
         //   在最底层加这道闸 —— 免重启模式下无论谁调用都不会排上。
         if (StateStore.isNorebootMode(ctx)) {
             Log.i(TAG, "免重启模式：不排每日闹钟");
@@ -256,7 +256,7 @@ public class CalendarUpdater {
     /**
      * 按当前启用模式决定要不要排闹钟。
      *
-     * ★ 2026-12-29 路线决策修正（老大明确要求）：
+     * ★ 2026-12-29 路线决策修正：
      *   「免重启模式跟闹钟无关」。
      *
      *   只有【重启模式】才排每日闹钟：
