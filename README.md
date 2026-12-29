@@ -181,11 +181,16 @@ python3 tools/verify_wallpaper_switch.py
 ## 回退
 
 ```bash
-./tools/rollback.sh check   # 看当前状态
+./tools/rollback.sh check   # 看当前状态（含灰度补丁是否在）
 ./tools/rollback.sh apk     # 只换回 App（日常用这个）
 ./tools/rollback.sh state   # 清空 App 状态
-./tools/rollback.sh full    # 完整回退（App + vdex 原版，需确认）
+./tools/rollback.sh full    # 完整回退（App + vdex 原版）★ 会抹掉灰度补丁
+./tools/rollback.sh patch   # 重刷灰度补丁（full 之后的反向操作）
 ```
+
+> ⚠️ **`full` 会抹掉灰度补丁** —— 息屏日期文字会重新出现「灰灰灰白」周期。
+> 脚本会在执行前列出完整影响清单并要求手输 `yes` 确认。
+> 日常研究出错用 `apk` 或 `state` 就够。用了 `full` 之后用 `patch` 刷回来。
 
 详见 [`docs/VERSION-POLICY.md`](docs/VERSION-POLICY.md)。
 

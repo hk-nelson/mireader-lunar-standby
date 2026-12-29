@@ -7,45 +7,98 @@
 #   1) apk    仅回退设备端 App（保留 vdex 灰度补丁）
 #   2) state  清空 App 状态（壁纸种类开关等）回到默认值
 #   3) full   完整回退：App + services.vdex 原版（回到未打补丁的出厂态）
+#   4) patch  重刷灰度补丁：services.vdex 补丁版（full 之后的反向操作）
 #
-# ★ 重要：full 会覆盖 vdex 灰度补丁（那个补丁让 4 张壁纸都走灰色分支）。
-#   只有在确认灰度补丁本身是问题源头时才用 full。
-#   日常研究出错用 apk 或 state 就够。
+# ★★★ full 会【抹掉】vdex 灰度补丁 ★★★
+#   灰度补丁 = 单字节 dex 补丁，让息屏日期文字 4 张壁纸全走灰色分支
+#   （修掉「灰灰灰白」周期问题）。
+#   一旦 full，息屏日期文字会重新出现「第 4 次纯白」的周期性亮暗。
+#   → 日常研究出错用 apk 或 state 就够，别用 full。
+#   → 真的用了 full 之后，用 patch 刷回来。
 #
 # 用法：
+#   ./rollback.sh check               # 只看当前状态，不动任何东西
 #   ./rollback.sh apk                 # 只换 App
 #   ./rollback.sh state               # 只清状态
-#   ./rollback.sh full                # 完整回退（含 vdex）
-#   ./rollback.sh check               # 只看当前状态，不动任何东西
+#   ./rollback.sh full                # 完整回退（含 vdex 原版）
+#   ./rollback.sh patch               # 重刷灰度补丁
 #
 # 环境变量：
-#   MIREADER_SER   adb 设备序列号（不设则自动取第一台设备）
+#   MIREADER_SER   adb 设备序列号（不设则自动取第一台 device 状态设备）
+#   MIREADER_HOME  mireader 根目录（默认：发布仓上两级）
 
 set -uo pipefail
 
 PROJ="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-MIREADER_HOME="${MIREADER_HOME:-$PROJ/../..}"
 
-# 正式版 v1.0.0 锚点
+# MIREADER_HOME = 存放 backups/ 的那层目录（~/.hermes/mireader）
+# 发布仓路径结构：  ~/.hermes/mireader/publish/<repo>/tools/  →  上三级才是 mireader
+# 但发布仓也可能被 clone 到别处 → 自动向上探测，找带 backups/ 的祖先目录。
+detect_mireader_home() {
+  local d="$PROJ"
+  for _ in 1 2 3 4 5; do
+    d="$(dirname "$d")"
+    if [ -d "$d/backups" ] || [ -d "$d/signing" ]; then
+      echo "$d"; return 0
+    fi
+  done
+  echo "$PROJ/../.."   # 兜底
+}
+
+if [ -n "${MIREADER_HOME:-}" ]; then
+  MIREADER_HOME="$(cd "$MIREADER_HOME" 2>/dev/null && pwd || echo "$MIREADER_HOME")"
+else
+  MIREADER_HOME="$(detect_mireader_home)"
+fi
+
+# ---- 正式版 v1.0.0 锚点 ----
 V_TAG="v1.0.0"
 V_APK="${MIREADER_HOME}/backups/2026-12-29-v1.0.0-baseline/calendar-lock-v1.0.0.apk"
 
-# 原始 services.vdex 备份（回退 full 时用）
-ORIG_VDEX="${MIREADER_HOME}/backups/2026-12-29-pre-vdex-patch/services.vdex"
+# ---- services.vdex 灰度补丁相关 ----
+BACKUP_DIR="${MIREADER_HOME}/backups/2026-12-29-pre-vdex-patch"
+ORIG_VDEX="${BACKUP_DIR}/services.vdex"          # 原版
+ROLLBACK_OTA="${BACKUP_DIR}/ota_rollback_vdex.zip" # 回退包（原版）
+PATCH_OTA="${BACKUP_DIR}/ota_patch_vdex.zip"      # 补丁包
 
-# 回退用 OTA（原始 vdex）
-ROLLBACK_OTA="${MIREADER_HOME}/backups/2026-12-29-pre-vdex-patch/ota_rollback_vdex.zip"
+# 已刷入设备的补丁版 vdex 的 MD5（用于 check 判断当前状态）
+PATCHED_VDEX_MD5="8a472d51214c21ba73aaf37f83fc55b2"
+ORIG_VDEX_MD5="88c77c4ecf0c164fc342acd58b425e25"
+
+# recovery 执行脚本：优先用发布仓同目录那份（序列号参数化）
+RECOVERY_RUN="${PROJ}/recovery_run.sh"
+if [ ! -f "$RECOVERY_RUN" ]; then
+  # 兜底：本机脚本目录 / skill 目录
+  for cand in \
+      "${MIREADER_HOME}/publish/mireader-lunar-standby/tools/recovery_run.sh" \
+      "$HOME/.hermes/scripts/recovery_run.sh" \
+      "$HOME/.hermes/skills/tech-support/ereader-customization/scripts/recovery_run.sh"; do
+    [ -f "$cand" ] && { RECOVERY_RUN="$cand"; break; }
+  done
+fi
 
 PKG="com.duokan.calendar"
+TARGET_VDEX="/system/framework/oat/arm/services.vdex"
 
 say()  { echo "$@"; }
 warn() { echo "!!! $*" >&2; }
 die()  { warn "$*"; exit 1; }
 
 find_serial() {
+  # 环境变量优先，但【必须验证该设备真的在线且已授权】
+  # 否则会对不存在的设备发命令，错误信息会误导排查方向。
   if [ -n "${MIREADER_SER:-}" ]; then
-    echo "$MIREADER_SER"
-    return
+    local st
+    st="$(adb -s "$MIREADER_SER" get-state 2>/dev/null | tr -d '\r')"
+    if [ "$st" = "device" ]; then
+      echo "$MIREADER_SER"
+      return 0
+    fi
+    warn "MIREADER_SER=$MIREADER_SER 当前状态为 '${st:-未连接}'，不可用"
+    if [ "$st" = "unauthorized" ]; then
+      warn "  → 设备上需要确认「始终允许这台电脑进行调试」"
+    fi
+    warn "  → 继续尝试自动寻找其它设备…"
   fi
   local s
   s="$(adb devices | awk 'NR>1 && $2=="device" {print $1; exit}')"
@@ -58,24 +111,62 @@ adb_do() {
   adb -s "$serial" "$@"
 }
 
+# 设备上 services.vdex 的 md5（读不到返回空）
+device_vdex_md5() {
+  local serial="$1"
+  adb_do "$serial" shell md5sum "$TARGET_VDEX" 2>/dev/null \
+    | awk '{print $1}' | tr -d '\r'
+}
+
+# ---- 明确告诉用户这次操作会动什么 ----
+print_impact_full() {
+  warn ""
+  warn "════════════════════════════════════════════════════"
+  warn " 本次操作会做以下【不可逆】改动："
+  warn ""
+  warn "   1. services.vdex 换回【原版】"
+  warn "      → 灰度补丁被抹掉（息屏日期文字会重新出现「灰灰灰白」周期）"
+  warn "      → 之后可用 ./rollback.sh patch 刷回来"
+  warn "   2. 设备会重启进 recovery 并自动重启回 Android（约 90~300 秒）"
+  warn "   3. App 重装为 v1.0.0"
+  warn ""
+  warn " ★ 日常研究出错请用 apk / state，【不要】用 full"
+  warn "════════════════════════════════════════════════════"
+  warn ""
+}
+
+print_impact_patch() {
+  warn ""
+  warn " 本次操作会："
+  warn "   1. services.vdex 刷成【灰度补丁版】"
+  warn "   2. 设备重启进 recovery 并自动重启回 Android（约 90~300 秒）"
+  warn ""
+}
+
+confirm_yes() {
+  local prompt="$1" ans
+  read -r -p "$prompt" ans
+  [ "$ans" = "yes" ]
+}
+
 show_state() {
   say "=== 设备状态 ==="
   local serial
   if ! serial="$(find_serial)"; then
     warn "没有可用设备（adb devices 无 device 状态）"
     say "  → 设备可能未插线或未授权"
+    echo
+    show_backups
     return 1
   fi
   say "  设备: $serial"
   say "  系统: $(adb_do "$serial" shell getprop ro.build.incremental 2>/dev/null | tr -d '\r')"
 
-  # App 版本
   local ver
   ver="$(adb_do "$serial" shell dumpsys package "$PKG" 2>/dev/null \
          | grep -m1 versionName | tr -d '\r')"
   say "  App : ${ver:-未安装}"
 
-  # 壁纸种类开关
   local wall
   wall="$(adb_do "$serial" shell "run-as $PKG cat /data/data/$PKG/shared_prefs/calendar_state.xml 2>/dev/null | grep wallpaper_type" 2>/dev/null | tr -d '\r')"
   if [ -z "$wall" ]; then
@@ -84,13 +175,57 @@ show_state() {
     say "  壁纸: $wall"
   fi
 
-  # vdex 补丁状态
+  # services.vdex 补丁状态
   say ""
-  say "=== 备份文件 ==="
-  [ -f "$V_APK" ] && say "  v1.0.0 APK : $V_APK" || warn "  找不到 v1.0.0 APK"
-  [ -f "$ORIG_VDEX" ] && say "  原始 vdex  : $ORIG_VDEX" || warn "  找不到原始 vdex"
-  [ -f "$ROLLBACK_OTA" ] && say "  回退 OTA  : $ROLLBACK_OTA" || warn "  找不到回退 OTA"
+  say "=== services.vdex 灰度补丁状态 ==="
+  local md5 cur
+  md5="$(device_vdex_md5 "$serial")"
+  if [ -z "$md5" ]; then
+    say "  读不到设备 md5（设备未插线？或无权限）"
+  elif [ "$md5" = "$PATCHED_VDEX_MD5" ]; then
+    cur="✅ 已打补丁（4 张壁纸全灰）"
+    say "  $cur"
+    say "  md5: $md5"
+  elif [ "$md5" = "$ORIG_VDEX_MD5" ]; then
+    cur="⚠️  原版（无补丁 → 息屏日期文字有「灰灰灰白」周期）"
+    say "  $cur"
+    say "  md5: $md5"
+    say "  → 需要时用 ./rollback.sh patch 刷回来"
+  else
+    say "  ⚠️  未知 md5: $md5"
+    say "      （既不是补丁版也不是原版 → 可能被别的操作改过）"
+  fi
+
+  echo
+  show_backups
   return 0
+}
+
+show_backups() {
+  say "=== 本机备份文件 ==="
+  if [ -f "$V_APK" ]; then
+    say "  ✅ v1.0.0 APK   : $V_APK"
+  else
+    warn "  ❌ 找不到 v1.0.0 APK: $V_APK"
+  fi
+  if [ -f "$ORIG_VDEX" ]; then
+    say "  ✅ 原版 vdex    : $ORIG_VDEX"
+  else
+    warn "  ❌ 找不到原版 vdex: $ORIG_VDEX"
+  fi
+  if [ -f "$ROLLBACK_OTA" ]; then
+    say "  ✅ 回退 OTA    : $ROLLBACK_OTA"
+  else
+    warn "  ❌ 找不到回退 OTA: $ROLLBACK_OTA"
+  fi
+  if [ -f "$PATCH_OTA" ]; then
+    say "  ✅ 补丁 OTA    : $PATCH_OTA"
+  else
+    warn "  ❌ 找不到补丁 OTA: $PATCH_OTA"
+  fi
+  say ""
+  say "  回退分层：apk（只换 App）→ state（清状态）→ full（含 vdex 原版）"
+  say "  ★ full 会抹掉灰度补丁；full 之后用 patch 刷回来。"
 }
 
 do_apk() {
@@ -99,7 +234,7 @@ do_apk() {
   serial="$(find_serial)" || die "没有可用设备"
   say "==> 回退 App 到 v1.0.0"
   adb_do "$serial" install -r -d "$V_APK" || die "安装失败"
-  say "    完成。"
+  say "    完成。灰度补丁未受影响。"
 }
 
 do_state() {
@@ -114,21 +249,47 @@ do_full() {
   local serial
   serial="$(find_serial)" || die "没有可用设备"
   say "==> 完整回退（App + services.vdex 原版）"
-  warn "这会覆盖 services.vdex 灰度补丁（4 张壁纸全灰的修复）"
-  read -r -p "    确认继续？输入 yes： " ans
-  [ "$ans" = "yes" ] || die "已取消"
+  print_impact_full
+  confirm_yes "    确认继续？输入 yes（其它任何输入都会取消）：" || die "已取消"
   [ -f "$ROLLBACK_OTA" ] || die "找不到回退 OTA：$ROLLBACK_OTA"
+  [ -f "$RECOVERY_RUN" ] || die "找不到 recovery 执行脚本：$RECOVERY_RUN"
   say "    用 recovery sideload 刷回原版 vdex…"
-  bash "${MIREADER_HOME}/scripts/recovery_run.sh" "$ROLLBACK_OTA" 300 \
+  MIREADER_SER="$serial" bash "$RECOVERY_RUN" "$ROLLBACK_OTA" 300 \
     || die "recovery 刷入失败"
   say "    vdex 已回退。再装一次 App："
   do_apk
+  say ""
+  say "★ 灰度补丁已被抹掉（息屏日期文字会重新出现「灰灰灰白」周期）。"
+  say "  需要恢复：./rollback.sh patch"
+}
+
+do_patch() {
+  local serial
+  serial="$(find_serial)" || die "没有可用设备"
+  say "==> 重刷灰度补丁（services.vdex 补丁版）"
+  print_impact_patch
+  confirm_yes "    确认继续？输入 yes（其它任何输入都会取消）：" || die "已取消"
+  [ -f "$PATCH_OTA" ] || die "找不到补丁 OTA：$PATCH_OTA"
+  [ -f "$RECOVERY_RUN" ] || die "找不到 recovery 执行脚本：$RECOVERY_RUN"
+  say "    用 recovery sideload 刷入补丁版 vdex…"
+  MIREADER_SER="$serial" bash "$RECOVERY_RUN" "$PATCH_OTA" 300 \
+    || die "recovery 刷入失败"
+  say ""
+  say "★ 灰度补丁已刷回。预期 md5 = $PATCHED_VDEX_MD5"
+  say "  自查：./rollback.sh check"
 }
 
 case "${1:-check}" in
   apk)   do_apk ;;
   state) do_state ;;
   full)  do_full ;;
+  patch) do_patch ;;
   check) show_state ;;
-  *)     say "用法: $0 {apk|state|full|check}"; exit 1 ;;
+  *)     say "用法: $0 {check|apk|state|full|patch}"
+         say ""
+         say "  apk    仅回退设备端 App（保留 vdex 灰度补丁）"
+         say "  state  清空 App 状态"
+         say "  full   完整回退（App + vdex 原版）★ 会抹掉灰度补丁"
+         say "  patch  重刷灰度补丁（full 之后的反向操作）"
+         exit 1 ;;
 esac

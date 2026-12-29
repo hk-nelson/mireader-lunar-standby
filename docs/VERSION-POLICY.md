@@ -41,16 +41,34 @@
 工具：`tools/rollback.sh`
 
 ```bash
-./tools/rollback.sh check   # 看当前状态，什么都不动
+./tools/rollback.sh check   # 看当前状态，什么都不动（含灰度补丁是否在）
 ./tools/rollback.sh apk     # 只换回 App（保留 vdex 灰度补丁）    ← 日常用这个
 ./tools/rollback.sh state   # 清空 App 状态，开关回默认
 ./tools/rollback.sh full    # 完整回退（App + vdex 原版）          ← 需手输 yes 确认
+./tools/rollback.sh patch   # 重刷灰度补丁（full 之后的反向操作）
 ```
 
 **从轻到重逐级加重，优先用轻的。**
 
-`full` 会覆盖 `services.vdex` 灰度补丁（那个让 4 张壁纸都走灰色分支的单字节补丁）。
-只有在确认灰度补丁本身是问题源头时才用 `full`。
+> ⚠️ **`full` 会抹掉 `services.vdex` 灰度补丁**
+> （那个让 4 张息屏壁纸全走灰色分支的单字节补丁）。
+> 抹掉之后，息屏日期文字会重新出现「灰、灰、灰、白」的周期亮暗。
+>
+> `full` 执行前脚本会列出完整影响清单并要求手输 `yes`。
+> **只有在确认灰度补丁本身是问题源头时才用 `full`。**
+> 用了 `full` 之后，用 `patch` 刷回来（补丁 OTA 已在备份里，无需重新制作）。
+
+### 灰度补丁的三层确认（2026-12-29 核实）
+
+```text
+① 设备端   services.vdex md5 = 8a472d51214c21ba73aaf37f83fc55b2
+② 本机备份 backups/2026-12-29-pre-vdex-patch/ 下 5 件齐全
+           （原版 vdex / odex / art + 补丁 OTA + 回滚 OTA）
+③ 可重现   从原版 vdex 跑 tools/patch_suspend_text_color.py + build_ota_vdex.py
+           → md5 8a472d51…、OTA 字节大小 9305094，与实机刷入件【完全一致】
+```
+
+第 ③ 条最关键：**不依赖任何备份，也能 1:1 重造出设备上那个补丁件。**
 
 ### 回退材料清单（本机）
 
