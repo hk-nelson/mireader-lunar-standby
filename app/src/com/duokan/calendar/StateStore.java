@@ -201,6 +201,20 @@ public class StateStore {
                 .apply();
     }
 
+    /**
+     * 只撤销「今天已更新」标记，【不动】熔断计数。
+     *
+     * ★ 2026-12-29 新增：用于「reboot 请求失败」的场景。
+     *   clearUpdateMark() 会把失败计数也清掉，那样这次失败就
+     *   不会被计入熔断 —— 设备会天天失败天天重试，正是熔断要防的。
+     *   这里只摘掉 last_update_day，让 doRun 后续的 markAttempt(false)
+     *   能正常累加连续失败天数。
+     */
+    public static void clearUpdatedMarkOnly(Context ctx) {
+        SharedPreferences sp = ctx.getSharedPreferences(PREF, Context.MODE_PRIVATE);
+        sp.edit().remove(KEY_LAST_UPDATE_DAY).commit();
+    }
+
     // ---------------- 免重启架构：悬浮层内容自然日 ----------------
 
     /**
@@ -209,7 +223,11 @@ public class StateStore {
      */
     public static void markStandbyContentDay(Context ctx) {
         SharedPreferences sp = ctx.getSharedPreferences(PREF, Context.MODE_PRIVATE);
-        sp.edit().putString(KEY_STANDBY_DAY, today()).apply();
+        // ★ 2026-12-29 改 apply() → commit()：
+        //   免重启链写完 PNG 后立刻标记「今天已生成」。
+        //   apply() 是异步落盘，而息屏后进程随时可能被回收，
+        //   标记丢失 → 第二天重复生成（浪费一次算力）。
+        sp.edit().putString(KEY_STANDBY_DAY, today()).commit();
     }
 
     /** 悬浮层内容是否已是今天（自然日比较，不是精确到时分秒） */
@@ -598,10 +616,15 @@ public class StateStore {
             throw new IllegalArgumentException("bad time " + hour + ":" + minute);
         }
         SharedPreferences sp = ctx.getSharedPreferences(PREF, Context.MODE_PRIVATE);
+        // ★ 2026-12-29 改 apply() → commit()：
+        //   闹钟时刻必须【立即落盘】。原来用 apply()（异步），
+        //   而下面 scheduleDaily(ctx) 会重读这里的 hour/minute ——
+        //   apply 还没落盘就读到旧值，闹钟被排到错误的时间。
+        //   commit() 是同步的，这里多花几毫秒换确定性。
         sp.edit()
                 .putInt(KEY_UPDATE_HOUR, hour)
                 .putInt(KEY_UPDATE_MINUTE, minute)
-                .apply();
+                .commit();
         CalendarUpdater.scheduleDaily(ctx, hour, minute);
     }
 
@@ -642,7 +665,10 @@ public class StateStore {
             throw new IllegalArgumentException("bad display mode: " + mode);
         }
         SharedPreferences sp = ctx.getSharedPreferences(PREF, Context.MODE_PRIVATE);
-        sp.edit().putString(KEY_DISPLAY_MODE, mode).apply();
+        // ★ 2026-12-29 改 apply() → commit()：切换显示模式后用户可能
+        //   立刻点「立即重启」，而重启链几秒后才读这个值。
+        //   apply() 异步落盘 → 极端情况下读到旧模式，走错链。
+        sp.edit().putString(KEY_DISPLAY_MODE, mode).commit();
     }
 
     // ---------------- 息屏壁纸种类开关（日历 / 照片）----------------
@@ -690,7 +716,11 @@ public class StateStore {
             throw new IllegalArgumentException("bad wallpaper type: " + type);
         }
         SharedPreferences sp = ctx.getSharedPreferences(PREF, Context.MODE_PRIVATE);
-        sp.edit().putString(KEY_WALLPAPER_TYPE, type).apply();
+        // ★ 2026-12-29 改 apply() → commit()：
+        //   用户切了壁纸种类后可能【立刻】点「立即重启」，
+        //   而重启链要几秒后才读这个值。apply() 是异步落盘，
+        //   极端情况下会读到旧的「日历」，导致切了不生效。
+        sp.edit().putString(KEY_WALLPAPER_TYPE, type).commit();
     }
 
     /** 读照片壁纸当前选中的照片序号 */

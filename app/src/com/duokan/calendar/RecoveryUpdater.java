@@ -240,7 +240,24 @@ public class RecoveryUpdater {
             // ---- 触发 reboot recovery ----
             if (doReboot) {
                 r.step = "reboot";
-                rebootToRecovery(ctx);
+                boolean rebooted = rebootToRecovery(ctx);
+                if (!rebooted) {
+                    // ★ 2026-12-29：reboot 请求失败 = 壁纸没生效。
+                    //   preReboot 回调已经把「今天已更新」写下去了，
+                    //   这里必须撤销，否则今天不会再更新（用户以为更新了，
+                    //   实际息屏还是旧图），且失败计数也不增长。
+                    Log.e(TAG, "reboot request FAILED — 壁纸未生效，撤销「今天已更新」标记");
+                    try {
+                        // ★ 用 clearUpdatedMarkOnly（不动熔断计数），
+                        //   让 doRun 后续的 markAttempt(false) 能累加失败天数。
+                        StateStore.clearUpdatedMarkOnly(ctx);
+                    } catch (Throwable t2) {
+                        Log.e(TAG, "clear update mark failed", t2);
+                    }
+                    r.ok = false;
+                    r.message = "reboot request failed（壁纸未生效）";
+                    return r;
+                }
                 Log.i(TAG, "reboot to recovery requested");
             }
             r.ok = true;
@@ -263,7 +280,19 @@ public class RecoveryUpdater {
      *
      * 直接走 ServiceManager 拿 IPowerManager$Stub.asInterface，绕过隐藏 API 反射的麻烦。
      */
-    public static void rebootToRecovery(Context ctx) {
+    /**
+     * 触发重启进 recovery。
+     *
+     * @return true 表示已成功请求重启；false 表示所有手段都失败
+     *         （此时设备还停在 Android 里，壁纸【尚未生效】）。
+     *
+     * ★ 2026-12-29 改返回值：原来这个方法 void，三条路全失败时
+     *   只记一行日志就返回，调用方以为成功了 →
+     *   runFull 返回 ok=true → markUpdatedToday 把「今天已更新」写死 →
+     *   设备根本没重启、壁纸没生效，但今天不会再更新了。
+     *   改成返回 boolean，让失败能一路传回，触发熔断计数。
+     */
+    public static boolean rebootToRecovery(Context ctx) {
         // 方案 A：ServiceManager -> IPowerManager$Stub.asInterface -> reboot
         try {
             Class<?> smc = Class.forName("android.os.ServiceManager");
@@ -284,7 +313,7 @@ public class RecoveryUpdater {
                 if (reboot != null) {
                     reboot.invoke(ipm, false, "recovery", false);
                     Log.i(TAG, "reboot via IPowerManager.reboot(recovery)");
-                    return;
+                    return true;
                 } else {
                     Log.w(TAG, "IPowerManager.reboot(3 args) not found");
                 }
@@ -301,7 +330,7 @@ public class RecoveryUpdater {
             m.setAccessible(true);
             m.invoke(pm, "recovery");
             Log.i(TAG, "reboot via hidden PowerManager.reboot");
-            return;
+            return true;
         } catch (Throwable t) {
             Log.e(TAG, "hidden reboot failed", t);
         }
@@ -315,7 +344,7 @@ public class RecoveryUpdater {
             Method set = sp.getMethod("set", String.class, String.class);
             set.invoke(null, "sys.powerctl", "reboot,recovery");
             Log.i(TAG, "reboot via sys.powerctl");
-            return;
+            return true;
         } catch (Throwable t) {
             Log.e(TAG, "sys.powerctl failed", t);
         }
@@ -324,6 +353,7 @@ public class RecoveryUpdater {
         // 说明：IPowerManager / hidden PowerManager / sys.powerctl 三条路都失败时，
         //   设备端已无手段；电脑端 rollback_fr.sh 会用 `adb reboot recovery` 兜底。
         Log.e(TAG, "no reboot method succeeded; caller should fall back to adb reboot recovery");
+        return false;
     }
 
     /** 从 APK assets 拷贝文件到目标路径。 */

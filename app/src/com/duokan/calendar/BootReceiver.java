@@ -31,11 +31,25 @@ public class BootReceiver extends BroadcastReceiver {
 
     @Override
     public void onReceive(Context ctx, Intent intent) {
-        Log.i(TAG, "boot: " + intent.getAction()
-                + " mode=" + StateStore.displayMode(ctx));
+        String act = intent == null ? null : intent.getAction();
+        Log.i(TAG, "boot: " + act);
+
+        // ★ 2026-12-29 修 BUG：direct boot 阶段（LOCKED_BOOT_COMPLETED）
+        //   凭据加密存储还没解锁，SharedPreferences 读不了，
+        //   一读就抛 IllegalStateException → receiver 崩溃。
+        //   这个阶段本来也做不了什么（排闹钟要读设置、
+        //   拉服务要起 Activity），直接返回，等 BOOT_COMPLETED 再来。
+        try {
+            StateStore.displayMode(ctx);
+        } catch (Throwable t) {
+            Log.w(TAG, "direct boot 阶段读不到状态（存储未解锁），本次跳过，"
+                    + "等 BOOT_COMPLETED", t);
+            return;
+        }
+
+        Log.i(TAG, "mode=" + StateStore.displayMode(ctx));
 
         final Context appCtx = ctx.getApplicationContext();
-
         if (StateStore.isNorebootMode(appCtx)) {
             // ---------- 免重启模式：只拉常驻服务 ----------
             //
@@ -43,12 +57,12 @@ public class BootReceiver extends BroadcastReceiver {
             //   LOCKED_BOOT_COMPLETED 属于 direct boot 阶段，
             //   此时不能启动 Activity（AMS 会拒绝），也就无法用
             //   「透明 Activity 激活」这条路径。
-            String act = intent.getAction();
-            if (Intent.ACTION_BOOT_COMPLETED.equals(act)
-                    || Intent.ACTION_MY_PACKAGE_REPLACED.equals(act)) {
+            String act2 = intent == null ? null : intent.getAction();
+            if (Intent.ACTION_BOOT_COMPLETED.equals(act2)
+                    || Intent.ACTION_MY_PACKAGE_REPLACED.equals(act2)) {
                 startStandbyService(ctx);
             } else {
-                Log.i(TAG, "免重启模式：等 BOOT_COMPLETED 再拉服务（当前 " + act + "）");
+                Log.i(TAG, "免重启模式：等 BOOT_COMPLETED 再拉服务（当前 " + act2 + "）");
             }
             // ★ 免重启模式也要排每日闹钟（2026-12-27 改）。
             //   理由：跨天更新不能只依赖常驻进程的 poll 循环 ——
@@ -71,6 +85,18 @@ public class BootReceiver extends BroadcastReceiver {
             CalendarUpdater.scheduleDaily(ctx);
         } catch (Throwable t) {
             Log.e(TAG, "排每日闹钟失败", t);
+        }
+
+        // ★ 2026-12-29 修 BUG：MY_PACKAGE_REPLACED（装/升级本 App）
+        //   不应该触发「开机补更」—— 补更的语义是「设备重启后，
+        //   定时任务该跑而没跑上的补偿」，只适用于真正的开机。
+        //   装 APK 时补更 = 用户装完 App 设备立刻自己重启，
+        //   正好打断实测（而且新版 App 刚装上、设置都还没调）。
+        //   这里只排闹钟，补更留给真正的 BOOT_COMPLETED。
+        if (Intent.ACTION_MY_PACKAGE_REPLACED.equals(act)) {
+            Log.i(TAG, "MY_PACKAGE_REPLACED：只排闹钟，不做补更"
+                    + "（避免装完 App 立刻自动重启）");
+            return;
         }
 
         new Thread(new Runnable() {

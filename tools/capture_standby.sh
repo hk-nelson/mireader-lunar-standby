@@ -41,7 +41,7 @@ sleep 3
 # ★ 检查熄屏是否真的生效。没生效的话后面抽出来的全是亮屏帧，白跑一趟。
 WL=$("${ADB[@]}" shell "dumpsys power" 2>&1 | tr -d '\r' | grep -o 'mWakefulness=[A-Za-z]*' | head -1)
 if [ "$WL" != "mWakefulness=Asleep" ]; then
-  echo "!! 警告：熄屏未生效（$WL），抽出来的会是亮屏帧"
+  echo "!! 警告：熄屏未生效（${WL}），抽出来的会是亮屏帧"
 fi
 
 wait $REC_PID 2>/dev/null || true

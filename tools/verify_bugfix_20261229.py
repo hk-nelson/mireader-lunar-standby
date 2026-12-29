@@ -1,0 +1,167 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+回归检查：2026-12-29 审计发现并修复的一批 BUG。
+
+目的：把这次修的行为固化成静态检查，防止以后改代码时无声回退。
+每一条都对应一个真实 bug（附来源文件与方法）。
+
+用法：python3 tools/verify_bugfix_20261229.py
+退出码 0 = 全部通过。
+"""
+import os
+import re
+import sys
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+SRC = os.path.join(ROOT, 'app', 'src', 'com', 'duokan', 'calendar')
+
+PASS = []
+FAIL = []
+
+
+def read(name):
+    p = os.path.join(SRC, name)
+    if not os.path.exists(p):
+        return ''
+    with open(p, encoding='utf-8') as f:
+        return f.read()
+
+
+def strip_comments(src):
+    """去掉行注释与块注释，避免注释里的词被误判成真实调用。"""
+    src = re.sub(r'/\*.*?\*/', '', src, flags=re.S)
+    src = re.sub(r'//[^\n]*', '', src)
+    return src
+
+
+def read_code(name):
+    """读文件并剥掉注释 —— 只留真实代码。"""
+    return strip_comments(read(name))
+
+
+def check(desc, cond):
+    (PASS if cond else FAIL).append(desc)
+
+
+# ---------------------------------------------------------------- A 组
+print('=== A. 状态落盘：关键设置必须同步落盘 ===')
+ss = read('StateStore.java')
+
+# A1 setWallpaperType 用 commit（切壁纸后立刻重启会读旧值）
+m = re.search(r'public static void setWallpaperType.*?\n    \}', ss, re.S)
+blk = m.group(0) if m else ''
+check('setWallpaperType 用 commit() 而非 apply()',
+      '.commit()' in blk and '.apply()' not in blk)
+
+# A2 setDisplayMode 用 commit
+m = re.search(r'public static void setDisplayMode.*?\n    \}', ss, re.S)
+blk = m.group(0) if m else ''
+check('setDisplayMode 用 commit() 而非 apply()',
+      '.commit()' in blk and '.apply()' not in blk)
+
+# A3 setUpdateTime 用 commit（闹钟时刻必须先落盘再排闹钟）
+m = re.search(r'public static void setUpdateTime.*?\n    \}', ss, re.S)
+blk = m.group(0) if m else ''
+check('setUpdateTime 用 commit() 而非 apply()',
+      '.commit()' in blk and '.apply()' not in blk)
+
+# A4 markStandbyContentDay 用 commit
+m = re.search(r'public static void markStandbyContentDay.*?\n    \}', ss, re.S)
+blk = m.group(0) if m else ''
+check('markStandbyContentDay 用 commit()',
+      '.commit()' in blk and '.apply()' not in blk)
+
+# A5 存在「只撤销今天已更新、不动熔断计数」的方法
+check('存在 clearUpdatedMarkOnly（reboot 失败时只撤标记）',
+      'clearUpdatedMarkOnly' in ss)
+
+print()
+print('=== B. reboot 失败必须能被感知 ===')
+ru = read('RecoveryUpdater.java')
+
+# B1 rebootToRecovery 返回 boolean
+m = re.search(r'public static (boolean|void) rebootToRecovery', ru)
+check('rebootToRecovery 返回 boolean', bool(m) and m.group(1) == 'boolean')
+
+# B2 三条重启路径都 return true
+check('rebootToRecovery 三条路径都 return true',
+      ru.count('return true;') >= 3)
+
+# B3 runFull 检查 reboot 结果，失败时撤销标记
+check('runFull 检查 reboot 结果并撤销「今天已更新」',
+      'clearUpdatedMarkOnly' in ru and 'reboot request failed' in ru)
+
+# B4 InstallPkgReceiver 处理返回值
+ir = read('InstallPkgReceiver.java')
+check('InstallPkgReceiver 处理 rebootToRecovery 返回值',
+      'rebootToRecovery' in ir and 'rebooted' in ir)
+
+print()
+print('=== C. 装 APK 不应触发自动重启 ===')
+br = read('BootReceiver.java')
+
+# C1 MY_PACKAGE_REPLACED 不做补更
+m = re.search(r'MY_PACKAGE_REPLACED\.equals\(act\).*?\n        \}', br, re.S)
+blk = m.group(0) if m else ''
+check('MY_PACKAGE_REPLACED 分支只排闹钟、不补更',
+      'MY_PACKAGE_REPLACED' in blk and 'return;' in blk)
+
+# C2 direct boot 阶段安全跳过
+check('direct boot 阶段读不到状态时安全返回',
+      'direct boot' in br and 'return;' in br)
+
+print()
+print('=== D. 预览图必须跟着变 ===')
+sa = read('StatusActivity.java')
+
+# D1 生成后重新加载预览
+check('存在 reloadPreview()', 'reloadPreview' in sa)
+check('autoGenerate 生成后调用 reloadPreview',
+      re.search(r'autoGenerate.*?reloadPreview', sa, re.S) is not None)
+
+# D2 手动生成后重新加载预览
+m = re.search(r'private void runManualUpdate.*?\n    \}\n', sa, re.S)
+blk = m.group(0) if m else ''
+check('runManualUpdate 生成后调用 reloadPreview', 'reloadPreview' in blk)
+
+# D3 切换壁纸种类 / 换照片后自动重出预览
+check('setWallpaperType 后调用 autoGenerate()',
+      re.search(r'setWallpaperType.*?autoGenerate', sa, re.S) is not None)
+check('pickNextPhoto 后调用 autoGenerate()',
+      re.search(r'pickNextPhoto.*?autoGenerate', sa, re.S) is not None)
+
+print()
+print('=== E. 手动预览不得污染免重启链记账 ===')
+# 用剥注释后的代码判断，避免注释里的说明被当成调用
+sa_code = strip_comments(sa)
+m = re.search(r'private void runManualUpdate.*?\n    \}\n', sa_code, re.S)
+blk = m.group(0) if m else ''
+check('runManualUpdate 不调用 markStandbyContentDay',
+      'markStandbyContentDay' not in blk)
+
+print()
+print('=== F. 照片方向处理要完整 ===')
+ws = read('WallpaperSource.java')
+for c in ['ORIENTATION_ROTATE_90', 'ORIENTATION_ROTATE_180',
+          'ORIENTATION_ROTATE_270', 'ORIENTATION_FLIP_HORIZONTAL',
+          'ORIENTATION_FLIP_VERTICAL', 'ORIENTATION_TRANSPOSE',
+          'ORIENTATION_TRANSVERSE']:
+    check('EXIF 处理 %s' % c.replace('ORIENTATION_', ''), c in ws)
+
+print()
+print('=== G. 闹钟不重复排 ===')
+m = re.search(r'private void showTimePicker.*?\n    \}\n', sa_code, re.S)
+blk = m.group(0) if m else ''
+check('showTimePicker 不再重复调 scheduleDaily',
+      blk.count('scheduleDaily') == 0)
+
+print()
+print('=' * 60)
+for d in PASS:
+    print('  ✅ %s' % d)
+for d in FAIL:
+    print('  ❌ %s' % d)
+print('=' * 60)
+print('结果：%d / %d 通过' % (len(PASS), len(PASS) + len(FAIL)))
+sys.exit(0 if not FAIL else 1)

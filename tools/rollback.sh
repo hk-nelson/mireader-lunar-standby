@@ -53,7 +53,23 @@ fi
 
 # ---- 正式版 v1.0.0 锚点 ----
 V_TAG="v1.0.0"
-V_APK="${MIREADER_HOME}/backups/2026-12-29-v1.0.0-baseline/calendar-lock-v1.0.0.apk"
+# ★ 2026-12-29 修 BUG：回退目标原来固定指向
+#   backups/2026-12-29-v1.0.0-baseline/calendar-lock-v1.0.0.apk
+#   那个是【旧基线】，不含后来修的一批 BUG（预览不刷新、
+#   EXIF 方向缺失、装 APK 触发自动重启、reboot 失败误判成功等）。
+#   一旦用它回退，等于把已修的 BUG 又装回设备。
+#
+#   现在改成：优先用【当前正式版构建产物】（仓库 build/ 目录，
+#   即最新已验证的代码）；找不到才退回旧基线。
+V_APK_BASELINE="${MIREADER_HOME}/backups/2026-12-29-v1.0.0-baseline/calendar-lock-v1.0.0.apk"
+V_APK_CURRENT="${PROJ}/../build/calendar-lock.apk"
+if [ -f "$V_APK_CURRENT" ]; then
+  V_APK="$V_APK_CURRENT"
+  V_APK_WHICH="当前正式版构建产物"
+else
+  V_APK="$V_APK_BASELINE"
+  V_APK_WHICH="旧基线（不含后续 BUG 修复，仅作兜底）"
+fi
 
 # ---- services.vdex 灰度补丁相关 ----
 BACKUP_DIR="${MIREADER_HOME}/backups/2026-12-29-pre-vdex-patch"
@@ -204,9 +220,13 @@ show_state() {
 show_backups() {
   say "=== 本机备份文件 ==="
   if [ -f "$V_APK" ]; then
-    say "  ✅ v1.0.0 APK   : $V_APK"
+    say "  ✅ 回退用 APK : $V_APK"
+    say "                 （${V_APK_WHICH}）"
+    if [ -f "$V_APK_BASELINE" ]; then
+      say "  ℹ️  旧基线    : $V_APK_BASELINE"
+    fi
   else
-    warn "  ❌ 找不到 v1.0.0 APK: $V_APK"
+    warn "  ❌ 找不到回退用 APK: $V_APK"
   fi
   if [ -f "$ORIG_VDEX" ]; then
     say "  ✅ 原版 vdex    : $ORIG_VDEX"
@@ -229,12 +249,14 @@ show_backups() {
 }
 
 do_apk() {
-  [ -f "$V_APK" ] || die "找不到 v1.0.0 APK：$V_APK"
+  [ -f "$V_APK" ] || die "找不到回退用 APK：$V_APK"
   local serial
   serial="$(find_serial)" || die "没有可用设备"
-  say "==> 回退 App 到 v1.0.0"
+  say "==> 回退 App（${V_APK_WHICH}）"
+  say "    $V_APK"
   adb_do "$serial" install -r -d "$V_APK" || die "安装失败"
   say "    完成。灰度补丁未受影响。"
+  say "    ★ 装完记得开一次 App 解开 stopped 状态（否则收不到广播）"
 }
 
 do_state() {

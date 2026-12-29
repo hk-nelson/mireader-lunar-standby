@@ -113,8 +113,16 @@ public class InstallPkgReceiver extends BroadcastReceiver {
 
                     // ---- 3. reboot recovery ----
                     if (doReboot) {
-                        RecoveryUpdater.rebootToRecovery(appCtx);
-                        Log.i(TAG, "reboot to recovery requested");
+                        // ★ 2026-12-29：rebootToRecovery 现在返回 boolean。
+                        //   失败时必须让调用方知道 —— 否则日志说「requested」
+                        //   但设备根本没重启，排查方向会被带偏。
+                        boolean rebooted = RecoveryUpdater.rebootToRecovery(appCtx);
+                        if (rebooted) {
+                            Log.i(TAG, "reboot to recovery requested");
+                        } else {
+                            Log.e(TAG, "reboot to recovery FAILED"
+                                    + "（设备仍停在 Android，需电脑端 adb reboot recovery 兜底）");
+                        }
                     } else {
                         Log.i(TAG, "command ready; caller will do 'adb reboot recovery'");
                     }

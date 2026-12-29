@@ -277,6 +277,11 @@ public class StatusActivity extends Activity {
     private void setWallpaperType(String type) {
         StateStore.setWallpaperType(getApplicationContext(), type);
         refresh();
+        // ★ 2026-12-29：切换壁纸种类后立刻重新出预览图。
+        //   否则标题写「照片」、预览框还是旧的日历图 —— 图文不符。
+        //   autoGenerate() 只写 /sdcard 的预览文件，
+        //   不碰系统资源、不重启，安全。
+        autoGenerate();
     }
 
     /** 切换到下一张照片（循环）。 */
@@ -293,6 +298,9 @@ public class StatusActivity extends Activity {
         int next = (cur + 1) % names.length;
         StateStore.setPhotoIndex(getApplicationContext(), next);
         refresh();
+        // ★ 2026-12-29：换照片后立刻重新出预览图，
+        //   否则「当前壁纸」显示照片B、预览框还是照片A。
+        autoGenerate();
     }
 
     /** 每日闹钟时刻选择器。 */
@@ -305,8 +313,11 @@ public class StatusActivity extends Activity {
                                           int hourOfDay, int minute) {
                         StateStore.setUpdateTime(
                                 getApplicationContext(), hourOfDay, minute);
-                        // 立刻重排闹钟，让改动马上生效
-                        CalendarUpdater.scheduleDaily(getApplicationContext());
+                        // ★ 2026-12-29：这里原来还有一次
+                        //   CalendarUpdater.scheduleDaily(...)。
+                        //   setUpdateTime() 内部已经排过闹钟了，
+                        //   重复排一次没有意义（而且无参版会重读
+                        //   StateStore，多一次读盘）。已去掉。
                         refresh();
                     }
                 },
@@ -334,7 +345,24 @@ public class StatusActivity extends Activity {
         refresh();
     }
 
-    /** 手动生成一次息屏图（不重启）。 */
+    /**
+     * 手动生成一次息屏图（只出预览，不重启、不改系统）。
+     *
+     * ★ 2026-12-29 修 BUG：原先这里调了 StateStore.markStandbyContentDay()，
+     *   而 standby_content_day 是【免重启链】的记账
+     *   （NorebootUpdater / StandbyCalendarService 用它判断「今天图是否已生成」）。
+     *   手动生成只写 /sdcard/mireader_standby_preview.png 这张预览图，
+     *   根本没有写真正的息屏文件，凭什么标记免重启链「今天已生成」？
+     *
+     *   实际后果（用户可复现）：
+     *     重启模式 → 点「生成预览」→ 切到免重启模式
+     *     → 免重启链认为今天已生成 → 直接 skip → 息屏图当天不更新
+     *
+     *   正确做法：手动生成只写预览文件，不动任何链的记账。
+     *   真正的记账由各自链自己负责：
+     *     免重启链 → NorebootUpdater.markStandbyContentDay
+     *     重启链   → CalendarUpdater.doRun 的 preReboot 回调 markUpdatedToday
+     */
     private void runManualUpdate(final TextView btn) {
         btn.setEnabled(false);
         info.setText("正在生成…\n\n" + describe());
@@ -347,7 +375,7 @@ public class StatusActivity extends Activity {
                             getApplicationContext());
                     success = bmp != null;
                     if (success) {
-                        StateStore.markStandbyContentDay(getApplicationContext());
+                        // ★ 只写预览文件，不 markStandbyContentDay（见上方注释）
                         exportPng(bmp);
                     }
                 } catch (Throwable t) {
@@ -359,6 +387,8 @@ public class StatusActivity extends Activity {
                     @Override
                     public void run() {
                         btn.setEnabled(true);
+                        // ★ 预览框重新加载新图（否则用户看到的是旧图）
+                        reloadPreview();
                         info.setText("生成结果：" + (result ? "成功" : "失败")
                                 + "\n\n" + describe());
                     }
@@ -420,6 +450,26 @@ public class StatusActivity extends Activity {
     }
 
     /**
+     * 重新加载顶部预览图。
+     *
+     * ★ 2026-12-29 修 BUG：原先预览只在 onCreate 的 addPreview() 里加载一次，
+     *   之后 autoGenerate() / runManualUpdate() 虽然把新图写进了
+     *   /sdcard/mireader_standby_preview.png，但没人去重新 decode 给 ImageView。
+     *   表现：点「生成预览」后图确实生成了，预览框却还是旧图 —— 必现。
+     */
+    private void reloadPreview() {
+        if (previewBox == null) return;
+        android.graphics.Bitmap bmp = loadPreviewBitmap();
+        android.widget.ImageView iv = (android.widget.ImageView) previewBox.getChildAt(0);
+        if (iv == null) return;
+        iv.setImageBitmap(bmp);
+        if (bmp == null) {
+            iv.setImageDrawable(null);
+            iv.setBackgroundColor(0xFF111111);
+        }
+    }
+
+    /**
      * 自动生成并导出预览图（供顶部预览 + 真机核对画面）。
      */
     private void autoGenerate() {
@@ -431,6 +481,13 @@ public class StatusActivity extends Activity {
                             getApplicationContext());
                     if (bmp != null) {
                         exportPng(bmp);
+                        // ★ 生成完让预览框重新加载（见 reloadPreview 注释）
+                        new Handler(Looper.getMainLooper()).post(new Runnable() {
+                            @Override
+                            public void run() {
+                                reloadPreview();
+                            }
+                        });
                     }
                 } catch (Throwable t) {
                     Log.w(TAG, "auto generate failed: " + t);

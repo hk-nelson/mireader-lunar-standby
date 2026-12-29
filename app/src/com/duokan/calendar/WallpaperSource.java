@@ -212,23 +212,62 @@ public class WallpaperSource {
         }
     }
 
-    /** 按 EXIF 旋转照片；没有方向信息时原样返回 */
+    /**
+     * 按 EXIF 旋转照片；没有方向信息时原样返回。
+     *
+     * ★ 2026-12-29 补：原先只处理 ROTATE_90/180/270，
+     *   漏了 TRANSPOSE(5) 和 TRANSVERSE(7) —— 这两个是「旋转 + 翻转」，
+     *   某些相机和图片编辑工具会写。漏掉的话这类照片会上下颠倒。
+     *   另外 FLIP_HORIZONTAL(2) / FLIP_VERTICAL(4) 也一并处理。
+     */
     private static Bitmap applyExifRotation(File f, Bitmap src) {
         try {
             ExifInterface exif = new ExifInterface(f.getAbsolutePath());
             int orientation = exif.getAttributeInt(
                     ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL);
-            int deg = 0;
-            if (orientation == ExifInterface.ORIENTATION_ROTATE_90) {
-                deg = 90;
-            } else if (orientation == ExifInterface.ORIENTATION_ROTATE_180) {
-                deg = 180;
-            } else if (orientation == ExifInterface.ORIENTATION_ROTATE_270) {
-                deg = 270;
+            float deg = 0f;
+            boolean flipH = false;
+            boolean flipV = false;
+            switch (orientation) {
+                case ExifInterface.ORIENTATION_ROTATE_90:
+                    deg = 90f;
+                    break;
+                case ExifInterface.ORIENTATION_ROTATE_180:
+                    deg = 180f;
+                    break;
+                case ExifInterface.ORIENTATION_ROTATE_270:
+                    deg = 270f;
+                    break;
+                case ExifInterface.ORIENTATION_FLIP_HORIZONTAL:
+                    flipH = true;
+                    break;
+                case ExifInterface.ORIENTATION_FLIP_VERTICAL:
+                    flipV = true;
+                    break;
+                case ExifInterface.ORIENTATION_TRANSPOSE:
+                    deg = 90f;
+                    flipH = true;
+                    break;
+                case ExifInterface.ORIENTATION_TRANSVERSE:
+                    deg = 270f;
+                    flipH = true;
+                    break;
+                default:
+                    return src;
             }
-            if (deg == 0) return src;
             Matrix m = new Matrix();
-            m.postRotate(deg);
+            if (flipH) {
+                m.postScale(-1f, 1f);
+                // 以位图中心做镜像，否则会翻转出界
+                m.postTranslate(src.getWidth(), 0f);
+            }
+            if (flipV) {
+                m.postScale(1f, -1f);
+                m.postTranslate(0f, src.getHeight());
+            }
+            if (deg != 0f) {
+                m.postRotate(deg);
+            }
             Bitmap out = Bitmap.createBitmap(src, 0, 0,
                     src.getWidth(), src.getHeight(), m, true);
             return out;
