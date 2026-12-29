@@ -198,6 +198,47 @@ if bad_syntax:
 if bad_var:
     print('   变量名被吞:', bad_var)
 
+# -------------------------------------------------------------------
+# I. 不做壁纸轮播（2026-12-29 老大确认的设计决策）
+#
+#   照片模式选哪张就一直显示哪张，不轮流。
+#   photoIndex 的唯一写入点必须只有 StatusActivity.pickNextPhoto()。
+#   更新链任何一处自增 photoIndex 都会让「手动选定」失效 → 必须拦下。
+# -------------------------------------------------------------------
+print()
+print('=== I. 无壁纸轮播（设计决策） ===')
+
+SRC = os.path.join(ROOT, 'app', 'src', 'com', 'duokan', 'calendar')
+
+# photoIndex 的写入点：setPhotoIndex( 调用
+writers = []
+for f in sorted(os.listdir(SRC)):
+    if not f.endswith('.java'):
+        continue
+    src = open(os.path.join(SRC, f), encoding='utf-8').read()
+    # 去掉行注释和块注释，避免注释里的提及被算成真实调用
+    code = re.sub(r'/\*.*?\*/', '', src, flags=re.S)
+    code = re.sub(r'//[^\n]*', '', code)
+    if 'setPhotoIndex(' in code:
+        # StateStore 里是方法定义（public static void setPhotoIndex(...)），
+        # 不是调用点 —— 定义处的参数不是 ctx，所以排除
+        is_def = re.search(r'void\s+setPhotoIndex\s*\(', code)
+        if not is_def:
+            writers.append(f)
+
+check('photoIndex 写入点唯一（%s）' % (writers or '无'),
+      writers == ['StatusActivity.java'])
+check('更新链不含 photoIndex 写入',
+      not any(w in ('CalendarUpdater.java', 'UpdateReceiver.java',
+                    'StandbyCalendarService.java', 'NorebootUpdater.java',
+                    'RecoveryUpdater.java', 'BootReceiver.java')
+              for w in writers))
+
+# 代码里要有决策注释，防止后人误当缺功能来补
+wsrc = open(os.path.join(SRC, 'WallpaperSource.java'), encoding='utf-8').read()
+check('WallpaperSource 有「不做轮播」决策注释',
+      '不做壁纸轮播' in wsrc and '不要' in wsrc)
+
 print()
 print('=' * 60)
 for d in PASS:
