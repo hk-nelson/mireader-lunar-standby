@@ -191,6 +191,7 @@ reference/images/                 视觉基准与实机效果图
 | [docs/FIX-screensaver-no-reboot.md](docs/FIX-screensaver-no-reboot.md) | 「息屏状态闹钟到点不重启」的根因与修复（wakelock + goAsync） |
 | [docs/FIX-suspend-text-color-cycle.md](docs/FIX-suspend-text-color-cycle.md) | **息屏日期文字「灰灰灰白」周期问题**：根因、单字节 dex 补丁、刷入与验收 |
 | [docs/FIX-always-reboot-on-alarm.md](docs/FIX-always-reboot-on-alarm.md) | 「闹钟到点必重启」的行为改动与验证 |
+| [docs/ROUTE-C-LSPOSED-HOOK.md](docs/ROUTE-C-LSPOSED-HOOK.md) | **路线丙：LSPosed hook 原生息屏链** —— 可行性报告与落地方案（有同设备同固件先例） |
 
 ---
 

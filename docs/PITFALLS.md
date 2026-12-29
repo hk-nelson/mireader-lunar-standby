@@ -939,3 +939,66 @@ strings /tmp/libart.so | grep -i checksum
 ④ 刷完立刻验：system_server 存活 + 无 FATAL + 无 checksum 错误
 ```
 
+
+---
+
+## 32. ★★★ 别急着改 dex：先查「有没有同设备同固件的先例」
+
+> 记录日期：2026-12-29
+
+这轮最贵的教训：**我在 dex 里钻了两天，而答案早就公开在 GitHub 上。**
+
+### 我自己钻的弯路
+
+```text
+✗ 以为「插新代码要重编 framework odex → 全量 NO CODE → 性能崩」
+✗ 以为「免重启只能改 framework 源码」
+✗ 以为「必须自己写 dexdump/parser 才能读懂 dex」
+  → 实际自建 DEX parser 花了 5 轮才把 proto 参数类型解析对
+```
+
+### 应该先做的三件事
+
+```text
+① 关键词搜 GitHub：<项目名> <型号代号>
+   关键词用代号最准 —— "virgo-perf1" 直接命中三个高质量仓库
+② 搜同型号的固件号："20220615-182206" 直接命中同固件项目
+③ 用证书指纹做交叉验证（见下）
+```
+
+三步全做完再动手写代码。这次三个仓库全部命中同设备同固件。
+
+### 交叉验证手法：证书指纹 + 公钥比对
+
+```text
+$ openssl x509 -in device-ota.pem -noout -fingerprint -sha256
+$ openssl x509 -in device-ota.pem -pubkey -noout > dev_pub.pem
+$ openssl pkey -in public-aosp-testkey.pem -pubout > tk_pub.pem
+$ cmp dev_pub.pem tk_pub.pem
+```
+
+→ 证明「他刷得动的包，我们这台也刷得动」。
+比读一堆教程文字有效得多，**这是可移植性的硬指标**。
+
+### 结论要分层写
+
+第三方项目说「已实机验证」，只对他的设备成立。
+必须逐条拆成：
+
+```text
+设备/固件/签名是否与我们一致   ← 这一步做完才叫「先例」
+他们的实现是否依赖我们没有的东西
+他们没做的事（他们也要重启 / 需要特定资源名）← 别忽略
+```
+
+本次就抓到一个关键差异：
+`Eason-Xi/MiBook` 同样换了息屏图，但**每次换图都要重启**。
+只看他 README 的「功能」会误以为他解决了免重启。
+**必须读他的「已知限制」段落。**
+
+### ★ 官方文档说的「做不到」可能只是「没做」
+
+`Rin010` 的 README 写「每次换图都要重启」，
+但同一作者的 `Eason-Xi` 项目和 `Rin010` 自己的 LSPosed 模块都做到了免重启。
+→ **限制是实现选择，不是平台限制。**
+
