@@ -27,7 +27,6 @@ import android.util.Log;
  *
  * ★ 2026-12-29 路线决策：删除免重启悬浮层路线（StandbyCalendarService
  *   / BootActivator），免重启模式改走路线丙。
- *   详见 docs/ROUTE-DECISION-2026-12-29.md
  */
 public class BootReceiver extends BroadcastReceiver {
 
@@ -58,7 +57,7 @@ public class BootReceiver extends BroadcastReceiver {
         if (StateStore.isNorebootMode(appCtx)) {
             // ---------- 免重启模式（路线丙）：不排闹钟、不补更 ----------
             //
-            // ★ 2026-12-29 路线决策修正（老大明确要求）：
+            // ★ 2026-12-29 路线决策修正：
             //   「免重启模式跟闹钟无关」。
             //
             //   理由：

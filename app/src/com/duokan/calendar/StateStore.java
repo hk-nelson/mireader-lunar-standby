@@ -79,7 +79,7 @@ public class StateStore {
      *   免重启模式**不再**用 App 自建悬浮层（原 StandbyCalendarService），
      *   那条路线已作废并删除。免重启模式现在对接**路线丙**：
      *   LSPosed hook 系统原生 LunarCalendarView，
-     *   接管系统自己那条显示链。详见 docs/ROUTE-DECISION-2026-12-29.md
+     *   接管系统自己那条显示链。
      */
     private static final String KEY_DISPLAY_MODE = "display_mode";
 
@@ -636,7 +636,7 @@ public class StateStore {
                 .putInt(KEY_UPDATE_HOUR, hour)
                 .putInt(KEY_UPDATE_MINUTE, minute)
                 .commit();
-        // ★ 2026-12-29 路线决策修正（老大明确要求）：
+        // ★ 2026-12-29 路线决策修正：
         //   「免重启模式跟闹钟无关」→ 免重启模式下改了更新时刻
         //   也不该排闹钟（排了也没人用，因为免重启不靠闹钟更新）。
         //   → 只在重启模式下排。
