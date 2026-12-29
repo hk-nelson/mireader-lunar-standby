@@ -35,6 +35,9 @@ public class StatusActivity extends Activity {
     private TextView info;
     private ExecutorService es = Executors.newSingleThreadExecutor();
 
+    /** 状态区是否展开（默认折叠，只显示一行摘要）。 */
+    private boolean detailExpanded = false;
+
     // —— 方案 B 的引用，切换壁纸种类后要同步刷新 ——
     private TextView segCalendar;
     private TextView segPhoto;
@@ -42,6 +45,9 @@ public class StatusActivity extends Activity {
     private TextView valAlarm;
     private TextView valMode;
     private TextView btnReboot;
+
+    /** 预览容器 —— 展开状态详情时自动隐藏，把空间让给文字。 */
+    private LinearLayout previewBox;
 
     @Override
     protected void onCreate(Bundle b) {
@@ -122,15 +128,35 @@ public class StatusActivity extends Activity {
 
         root.addView(card);
 
-        // ============ 状态区（折叠在最后）============
+        // ============ 状态区（默认折叠，点开看详情）============
+        // ★ 2026-12-29：原先 20 行状态全文直接铺开，占掉 323dp（整屏 1/3），
+        //   是「不简洁」的根源之一。改成默认只显示一行摘要，
+        //   点一下展开完整详情（再点收起）。
+        // ★ 展开时预览自动隐藏（见 updateValues），避免两个 weight=1 抢空间。
+        android.widget.ScrollView infoScroll = new android.widget.ScrollView(this);
+        infoScroll.setFillViewport(true);
+        infoScroll.setVerticalScrollBarEnabled(false);
+
         info = new TextView(this);
         info.setTextSize(12);
         info.setTextColor(UiKit.INK_3);
         info.setLineSpacing(0, 1.3f);
-        info.setPadding(UiKit.dp(this, 2), UiKit.dp(this, 16), UiKit.dp(this, 2), 0);
+        info.setPadding(UiKit.dp(this, 2), UiKit.dp(this, 14), UiKit.dp(this, 2), 0);
+        info.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                detailExpanded = !detailExpanded;
+                refresh();
+            }
+        });
+        infoScroll.addView(info);
+        // 高度 WRAP_CONTENT：状态区只占它自己需要的高度，
+        // 剩余空间全部给预览（weight=1）。
         LinearLayout.LayoutParams infoLp = new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f);
-        root.addView(info, infoLp);
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT);
+        infoLp.bottomMargin = UiKit.dp(this, 8);
+        root.addView(infoScroll, infoLp);
 
         // ============ 底部操作 ============
         LinearLayout actions = new LinearLayout(this);
@@ -175,33 +201,46 @@ public class StatusActivity extends Activity {
      *
      * 直接显示当前生成的息屏图（/sdcard/mireader_standby_preview.png），
      * 读不到就显示占位方块，不阻塞界面。
+     *
+     * ★ 2026-12-29：预览从 150dp 固定高改为 weight=1 自适应，
+     *   且容器宽度收窄到 280dp 居中 —— 息屏壁纸是竖版（1404×1872），
+     *   容器铺满整行时 FIT_CENTER 会让两侧留出大片黑边，视觉重心不稳。
+     *   收窄后画面比例接近壁纸本身。
      */
     private void addPreview(LinearLayout root) {
-        int size = UiKit.dp(this, 150);
+        LinearLayout holder = new LinearLayout(this);
+        holder.setOrientation(LinearLayout.HORIZONTAL);
+        holder.setGravity(Gravity.CENTER);
+
         LinearLayout box = new LinearLayout(this);
         box.setOrientation(LinearLayout.VERTICAL);
         box.setGravity(Gravity.CENTER);
         box.setBackground(UiKit.round(0xFF111111, UiKit.dp(this, 8)));
 
         android.graphics.Bitmap bmp = loadPreviewBitmap();
-        if (bmp != null) {
-            android.widget.ImageView iv = new android.widget.ImageView(this);
-            iv.setImageBitmap(bmp);
-            iv.setScaleType(android.widget.ImageView.ScaleType.FIT_CENTER);
-            box.addView(iv, new LinearLayout.LayoutParams(size, size));
-        } else {
-            TextView ph = new TextView(this);
-            ph.setText("预览");
-            ph.setTextSize(13);
-            ph.setTextColor(UiKit.INK_3);
-            ph.setGravity(Gravity.CENTER);
-            box.addView(ph, new LinearLayout.LayoutParams(size, size));
+        android.widget.ImageView iv = new android.widget.ImageView(this);
+        iv.setImageBitmap(bmp);
+        iv.setScaleType(android.widget.ImageView.ScaleType.FIT_CENTER);
+        if (bmp == null) {
+            iv.setImageDrawable(null);
+            iv.setBackgroundColor(0xFF111111);
         }
+        box.addView(iv, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.MATCH_PARENT));
+
+        previewBox = box;
+
+        // 宽 280dp（接近壁纸 3:4 比例），高 weight=1 吃满剩余空间
+        LinearLayout.LayoutParams boxLp = new LinearLayout.LayoutParams(
+                UiKit.dp(this, 280), 0, 1f);
+        holder.addView(box, boxLp);
 
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+                LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f);
         lp.topMargin = UiKit.dp(this, 10);
-        root.addView(box, lp);
+        lp.bottomMargin = UiKit.dp(this, 12);
+        root.addView(holder, lp);
     }
 
     private android.graphics.Bitmap loadPreviewBitmap() {
@@ -403,6 +442,12 @@ public class StatusActivity extends Activity {
      * 同步各行的右侧当前值（方案 B 的核心：值显示在行内，不另起按钮）。
      */
     private void updateValues() {
+        // ★ 展开状态详情时隐藏预览 —— 否则预览（weight=1）和状态区会同时
+        //   抢剩余空间，20 行状态文字会把「立即重启」按钮顶出屏幕。
+        if (previewBox != null) {
+            previewBox.setVisibility(detailExpanded ? View.GONE : View.VISIBLE);
+        }
+
         // 分段控件选中态
         boolean photo = StateStore.isPhotoWallpaper(this);
         if (segCalendar != null) {
@@ -460,6 +505,25 @@ public class StatusActivity extends Activity {
     private String describe() {
         StringBuilder sb = new StringBuilder();
         boolean noreboot = StateStore.isNorebootMode(this);
+
+        // ★ 默认只显示一行摘要；点状态区才展开完整详情。
+        if (!detailExpanded) {
+            sb.append("今天：").append(StateStore.today());
+            try {
+                java.util.Calendar c = java.util.Calendar.getInstance();
+                LunarCalendar.Lunar l = LunarCalendar.fromSolar(
+                        c.get(java.util.Calendar.YEAR),
+                        c.get(java.util.Calendar.MONTH) + 1,
+                        c.get(java.util.Calendar.DAY_OF_MONTH));
+                sb.append("　").append(l.monthName()).append(l.dayName());
+            } catch (Throwable ignore) {
+            }
+            sb.append("　·　");
+            sb.append(StateStore.isUpdatedToday(this) ? "已更新 ✓" : "未更新");
+            sb.append("　·　点此看详情");
+            return sb.toString();
+        }
+
         sb.append("显示模式：").append(noreboot ? "免重启" : "重启").append('\n');
         sb.append("壁纸种类：").append(WallpaperSource.typeLabel(this)).append('\n');
         sb.append("今天：").append(StateStore.today()).append('\n');
