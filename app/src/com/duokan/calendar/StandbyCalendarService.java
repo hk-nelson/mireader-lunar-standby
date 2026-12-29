@@ -1,5 +1,29 @@
 package com.duokan.calendar;
 
+
+/*
+ * ============================================================
+ * ★★★ 已作废 / 冻结（2026-12-29 路线决策）
+ *
+ *   本文件属于【免重启悬浮层路线】，该路线已作废。
+ *
+ *   作废原因：App 自建 Surface（type=2010）与系统 SuspendLogo
+ *   （type=2006）是两条平行链，互不参与对方的合成与 e-ink 提交流程，
+ *   导致「显示不等价」，且叠加层随熄屏次数增加会彻底消失。
+ *
+ *   主线改走【路线丙】：LSPosed hook 系统原生 LunarCalendarView，
+ *   接管系统自己那条链。详见 docs/ROUTE-DECISION-2026-12-29.md
+ *
+ *   代码保留不删，理由：
+ *     ① 免重启链从未转正（默认模式一直是 reboot）
+ *     ② 删除要动 20+ 处引用，重启链的 AlarmManager 排程共用其中一部分
+ *     ③ 路线丙万一失败时的备用思考路径
+ *     ④ 删代码风险 >> 留着不用的风险
+ *
+ *   处置：路线丙实测跑通后，一次性删除本路线全部代码 + UI 切换项。
+ *         在那之前【不要】继续演进本文件。
+ * ============================================================
+ */
 import android.app.Notification;
 import android.app.NotificationChannel;
 import android.app.NotificationManager;

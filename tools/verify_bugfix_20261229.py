@@ -239,6 +239,34 @@ wsrc = open(os.path.join(SRC, 'WallpaperSource.java'), encoding='utf-8').read()
 check('WallpaperSource 有「不做轮播」决策注释',
       '不做壁纸轮播' in wsrc and '不要' in wsrc)
 
+# -------------------------------------------------------------------
+# J. 免重启悬浮层路线已作废（2026-12-29 路线决策）
+#
+#   主线改走路线丙（LSPosed hook 系统原生 LunarCalendarView）。
+#   免重启悬浮层代码保留但冻结，不得继续演进。
+#   这里锁住：五个文件必须有冻结标记 + 决策文档必须在。
+# -------------------------------------------------------------------
+print()
+print('=== J. 免重启路线已冻结 ===')
+
+FROZEN = ['StandbyCalendarService.java', 'NorebootUpdater.java',
+          'NorebootReceiver.java', 'StandbyWindow.java',
+          'LunarStandbyView.java']
+for f in FROZEN:
+    p = os.path.join(SRC, f)
+    ok_mark = False
+    if os.path.exists(p):
+        t = open(p, encoding='utf-8').read()
+        ok_mark = '已作废 / 冻结' in t
+    check(f'{f} 有冻结标记', ok_mark)
+
+dec = os.path.join(ROOT, 'docs', 'ROUTE-DECISION-2026-12-29.md')
+check('路线决策文档存在', os.path.exists(dec))
+if os.path.exists(dec):
+    d = open(dec, encoding='utf-8').read()
+    check('决策文档写明主线=路线丙', '路线丙' in d and '主路线' in d)
+    check('决策文档写明免重启作废', '作废' in d)
+
 print()
 print('=' * 60)
 for d in PASS:
