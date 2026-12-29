@@ -466,6 +466,27 @@ if os.path.exists(_rb):
     check('rollback.sh 读状态用查询广播而非 run-as',
           'run-as' not in _rb_exec)
 
+# --- N1 预览区布局修复（2026-12-29 实机发现：预览区从来不显示） ---
+_sa = os.path.join(ROOT, 'app', 'src', 'com', 'duokan', 'calendar', 'StatusActivity.java')
+if os.path.exists(_sa):
+    _sa_c = strip_comments(open(_sa, encoding='utf-8').read())
+    # N1a: holder 必须是竖直容器
+    #   —— 原来 holder 是 HORIZONTAL，box 的 (宽=280dp, 高=0, weight=1)
+    #      在水平容器里 weight 吃宽度，高度 0 → box 高度为 0，什么都画不出来。
+    _m = re.search(r'void addPreview\(LinearLayout root\)\s*\{(.*?)\n    \}', _sa_c, re.S)
+    _ap = _m.group(1) if _m else ''
+    check('预览 holder 是竖直容器（weight 才能吃高度）',
+          'holder.setOrientation(LinearLayout.VERTICAL)' in _ap
+          and 'holder.setOrientation(LinearLayout.HORIZONTAL)' not in _ap)
+    check('预览 holder 水平居中',
+          'Gravity.CENTER_HORIZONTAL' in _ap)
+    # N1b: box 宽度固定、高度用 weight
+    check('预览 box 宽固定、高度 weight=1',
+          re.search(r'LayoutParams\(\s*\n?\s*UiKit\.dp\(this,\s*280\),\s*0,\s*1f\)', _ap) is not None)
+    # N1c: box 背景不再写死深色常量，统一走 UiKit.PREVIEW_BOX
+    check('预览底色走 UiKit.PREVIEW_BOX（不再是硬编码 0xFF111111）',
+          '0xFF111111' not in _sa_c)
+
 print()
 print('=' * 60)
 for d in PASS:

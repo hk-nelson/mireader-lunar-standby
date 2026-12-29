@@ -99,7 +99,8 @@
             android:name=".StatusActivity"
             android:exported="true"
             android:label="熄屏壁纸"
-            android:launchMode="singleTask">
+            android:launchMode="singleTask"
+            android:theme="@android:style/Theme.DeviceDefault.Light.NoActionBar">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />

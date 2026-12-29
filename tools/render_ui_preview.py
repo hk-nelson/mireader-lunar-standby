@@ -25,16 +25,18 @@ PX_W, PX_H = 1404, 1872  # 屏幕真实像素
 PAGE_W = PX_W / DENSITY  # 布局宽度（dp）= 747.98
 PAGE_H = PX_H / DENSITY  # 布局高度（dp）= 997.34
 
-# 颜色（暗色墨水屏风格）
-BG        = (22, 22, 22)
-CARD      = (34, 34, 34)
-CHIP      = (46, 46, 46)
-SEL       = (58, 58, 58)   # 普通选中态：浅灰
-INK_1     = (238, 238, 238)
-INK_2     = (168, 168, 168)
-INK_3     = (128, 128, 128)
-DIVIDER   = (52, 52, 52)
-ACCENT    = (250, 250, 250)  # 纯白：仅真正主操作
+# 颜色（浅色墨水屏风格 —— 2026-12-29 由暗底改白底，与 UiKit.java 保持一致）
+BG        = (255, 255, 255)
+CARD      = (255, 255, 255)
+CHIP      = (240, 240, 240)
+SEL       = (224, 224, 224)   # 选中值底：浅灰
+INK_1     = (26, 26, 26)
+INK_2     = (107, 107, 107)
+INK_3     = (158, 158, 158)
+DIVIDER   = (228, 228, 228)
+ACCENT    = (26, 26, 26)     # 主按钮底：黑（字用白）
+ACCENT_INK = (255, 255, 255)  # 主按钮字：白
+PREVIEW_BOX = (26, 26, 26)   # 预览占位底
 
 
 def find_font(size):
@@ -99,7 +101,7 @@ def render(outdir, mode="reboot"):
 
     # ---- 预览框 ----
     prev_h = 300
-    ui.rrect((M, ui.y, W - M, ui.y + prev_h), 10, fill=(30, 30, 30),
+    ui.rrect((M, ui.y, W - M, ui.y + prev_h), 10, fill=PREVIEW_BOX,
              outline=DIVIDER)
     # 预览里放一张示意（从样本照片取）
     sample = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
@@ -166,10 +168,10 @@ def render(outdir, mode="reboot"):
     bw = (W - 2 * M - 12) / 2
     ui.rrect((M, by, M + bw, by + bt_h), 10, fill=CHIP)
     ui.text(M + bw / 2, by + bt_h / 2, "生成预览", 15, INK_1, anchor="mm")
-    # 主操作：纯白
+    # 主操作：黑底白字
     ui.rrect((M + bw + 12, by, W - M, by + bt_h), 10, fill=ACCENT)
     ui.text(M + bw + 12 + bw / 2, by + bt_h / 2,
-            "立即更新" if noreboot else "立即重启", 15, (20, 20, 20), anchor="mm")
+            "立即更新" if noreboot else "立即重启", 15, ACCENT_INK, anchor="mm")
     # 脚注
     ui.text(M, by - 22,
             "「生成预览」只出图不改系统；「立即更新」写入运行时目录，息屏即生效，无需重启。"

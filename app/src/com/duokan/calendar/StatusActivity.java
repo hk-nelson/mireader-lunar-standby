@@ -56,6 +56,20 @@ public class StatusActivity extends Activity {
     protected void onCreate(Bundle b) {
         super.onCreate(b);
 
+        // ★ 2026-12-29：清掉 ActionBar 标题。
+        //   系统栏和页面大标题都是「熄屏壁纸」，
+        //   白底浅色 ActionBar 上重复两遍同一个名字，浪费一屏高度，
+        //   在 e-ink 上尤其金贵（每行都占像素）。
+        //   做法：ActionBar 留空（只留返回箭头），
+        //   页面内的大标题作为唯一标题 —— 这是 Android 大屏的通行做法。
+        //
+        //   注意：本 Activity 继承 android.app.Activity（没有 appcompat 依赖），
+        //   所以只能用 framework 的 getActionBar()，不能用 getSupportActionBar()。
+        android.app.ActionBar ab = getActionBar();
+        if (ab != null) {
+            ab.setTitle("");
+        }
+
         LinearLayout root = UiKit.page(this);
 
         // ============ 顶部：标题 + 预览 ============
@@ -179,11 +193,18 @@ public class StatusActivity extends Activity {
         //     「生成预览」 = 只出图 + 写预览文件，不碰系统、不重启
         //     「立即重启」 = 出图 + 改写 framework-res + 真重启（画面才生效）
         //   按钮名改成动作导向，脚注说明两者的因果关系。
+        //
+        // ★ 2026-12-29 白底优化：调整主次层级。
+        //   原来「生成预览」是主按钮（黑底），「立即重启」是次按钮（描边）——
+        //   但真正让用户达成目标的是「立即重启」（只有它能让息屏画面生效），
+        //   「生成预览」只是个查看手段。主次颠倒会让用户误点。
+        //   现在：立即重启 = 主按钮（黑底白字），生成预览 = 次按钮（浅灰底黑字）。
+        //   按钮顺序也跟着调：主操作在右，符合 Android 惯例。
         LinearLayout actions = new LinearLayout(this);
         actions.setOrientation(LinearLayout.HORIZONTAL);
         actions.setGravity(Gravity.CENTER_VERTICAL);
 
-        TextView btnUpdate = UiKit.primaryButton(this, "生成预览");
+        TextView btnUpdate = UiKit.ghostButton(this, "生成预览");
         btnUpdate.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
@@ -194,7 +215,7 @@ public class StatusActivity extends Activity {
                 0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
         actions.addView(btnUpdate, upLp);
 
-        btnReboot = UiKit.ghostButton(this, "立即重启");
+        btnReboot = UiKit.primaryButton(this, "立即重启");
         btnReboot.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
@@ -229,14 +250,22 @@ public class StatusActivity extends Activity {
      *   收窄后画面比例接近壁纸本身。
      */
     private void addPreview(LinearLayout root) {
+        // ★ 2026-12-29 修 BUG：预览区从来没显示过（实机发现）。
+        //   原因：holder 是**水平** LinearLayout，
+        //   而 box 的 LayoutParams 是 (宽=280dp, 高=0, weight=1) ——
+        //   在水平容器里 weight 分配的是**宽度**，高度 0 就成了 0 高度，
+        //   结果 box 根本没被画出来（uiautomator dump 里 holder 下无任何子节点，
+        //   像素全白，深色底也没有）。
+        //   修法：holder 改成**竖直**容器，
+        //   这样 weight=1 才是「占满剩余高度」，宽度固定 280dp。
         LinearLayout holder = new LinearLayout(this);
-        holder.setOrientation(LinearLayout.HORIZONTAL);
-        holder.setGravity(Gravity.CENTER);
+        holder.setOrientation(LinearLayout.VERTICAL);
+        holder.setGravity(Gravity.CENTER_HORIZONTAL);
 
         LinearLayout box = new LinearLayout(this);
         box.setOrientation(LinearLayout.VERTICAL);
         box.setGravity(Gravity.CENTER);
-        box.setBackground(UiKit.round(0xFF111111, UiKit.dp(this, 8)));
+        box.setBackground(UiKit.round(UiKit.PREVIEW_BOX, UiKit.dp(this, 8)));
 
         android.graphics.Bitmap bmp = loadPreviewBitmap();
         android.widget.ImageView iv = new android.widget.ImageView(this);
@@ -244,7 +273,7 @@ public class StatusActivity extends Activity {
         iv.setScaleType(android.widget.ImageView.ScaleType.FIT_CENTER);
         if (bmp == null) {
             iv.setImageDrawable(null);
-            iv.setBackgroundColor(0xFF111111);
+            iv.setBackgroundColor(UiKit.PREVIEW_BOX);
         }
         box.addView(iv, new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
@@ -480,7 +509,7 @@ public class StatusActivity extends Activity {
         iv.setImageBitmap(bmp);
         if (bmp == null) {
             iv.setImageDrawable(null);
-            iv.setBackgroundColor(0xFF111111);
+            iv.setBackgroundColor(UiKit.PREVIEW_BOX);
         }
     }
 
@@ -534,12 +563,14 @@ public class StatusActivity extends Activity {
         }
 
         // 分段控件选中态
+        // ★ 2026-12-29 白底优化：改用 UiKit.applySegmentState，
+        //   与首次构建走同一套规则（选中=白底+描边，未选中=透明），
+        //   避免两处规则不一致导致刷新后样式漂移。
         boolean photo = StateStore.isPhotoWallpaper(this);
-        if (segCalendar != null) {
-            segCalendar.setTextColor(photo ? UiKit.INK_2 : UiKit.INK_1);
-            segCalendar.setBackground(photo ? null : UiKit.round(UiKit.CHIP, UiKit.dp(this, 6)));
-            segPhoto.setTextColor(photo ? UiKit.INK_1 : UiKit.INK_2);
-            segPhoto.setBackground(photo ? UiKit.round(UiKit.CHIP, UiKit.dp(this, 6)) : null);
+        if (segCalendar != null && segPhoto != null) {
+            UiKit.applySegmentState(this,
+                    new android.widget.TextView[]{segCalendar, segPhoto},
+                    photo ? 1 : 0);
         }
 
         // 当前壁纸

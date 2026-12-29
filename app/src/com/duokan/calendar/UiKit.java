@@ -9,12 +9,13 @@ import android.widget.LinearLayout;
 import android.widget.TextView;
 
 /**
- * 熄屏壁纸 App 的暗色 UI 构件（2026-12-29 正式版 v1.0.0 方案 B）。
+ * 熄屏壁纸 App 的浅色 UI 构件（2026-12-29 正式版 v1.0.0 方案 B）。
  *
  * 设计依据：
- *   1. 对齐 ROM 真实风格 —— 暗底浅字、细线分隔、大留白、黑白反相选中态；
+ *   1. 对齐 ROM 真实风格 —— 白底黑字、细线分隔、大留白、浅灰选中态；
  *   2. e-ink 特性 —— 仅 16 级灰阶，不使用彩色；
- *      大面积纯白会高亮 + 残影，故选中值用浅灰底，只有主按钮才反白；
+ *      页面大面积白底是 e-ink 上最省电、最清晰的形态；
+ *      反相（黑底白字）只留给真正的主操作按钮；
  *   3. M3 Lists 规范 —— 主文案 + 辅助文案分层，当前行右侧显示当前值。
  *
  * 全部用代码构建（App 没有 res 资源目录），不依赖任何图片素材。
@@ -22,15 +23,22 @@ import android.widget.TextView;
 final class UiKit {
 
     // —— 灰阶（16 级墨水屏安全范围）——
-    static final int BG          = 0xFF000000;
-    static final int CARD        = 0xFF141414;
-    static final int CHIP        = 0xFF262626;
-    static final int INK_1       = 0xFFFFFFFF;   // 主文案
-    static final int INK_2       = 0xFF9A9A9A;   // 辅助文案
-    static final int INK_3       = 0xFF5E5E5E;   // 三级 / 分组标签
-    static final int HAIRLINE    = 0xFF1C1C1C;   // 卡片内分割线
-    static final int SELECTED    = 0xFFE8E8E8;   // 选中值底（浅灰，非纯白）
-    static final int SELECTED_INK= 0xFF000000;
+    //
+    // ★ 2026-12-29 实机后由暗底改白底。
+    //   暗底在 e-ink 上其实更费电（背光类墨水屏需刷白），
+    //   白底黑字是墨水屏最省电也最清晰的形态。
+    static final int BG          = 0xFFFFFFFF;   // 页面底（纯白）
+    static final int CARD        = 0xFFFFFFFF;   // 卡片底（同页底，靠分割线分区）
+    static final int CHIP        = 0xFFF0F0F0;   // 芯片 / 未选中值底（极浅灰）
+    static final int INK_1       = 0xFF1A1A1A;   // 主文案（近黑）
+    static final int INK_2       = 0xFF6B6B6B;   // 辅助文案（中灰）
+    static final int INK_3       = 0xFF9E9E9E;   // 三级 / 分组标签（浅灰）
+    static final int HAIRLINE    = 0xFFE4E4E4;   // 分割线
+    static final int SELECTED    = 0xFFE0E0E0;   // 选中值底（浅灰）
+    static final int SELECTED_INK= 0xFF000000;   // 选中值文字（纯黑）
+    static final int PREVIEW_BOX = 0xFF1A1A1A;   // 预览占位底（内容区，保持深色）
+    static final int INVERSE_BG  = 0xFF1A1A1A;   // 主按钮底（黑）
+    static final int INVERSE_INK = 0xFFFFFFFF;   // 主按钮字（白）
 
     private UiKit() {}
 
@@ -73,7 +81,13 @@ final class UiKit {
         return t;
     }
 
-    /** 卡片容器：深灰底 + 圆角，内部由调用方加行。 */
+    /**
+     * 卡片容器。
+     *
+     * ★ 白底版本：卡片底与页面底同色（纯白），
+     *   分区靠内部的细分隔线实现 —— 这是 Android Settings 的做法，
+     *   也避免在 e-ink 上出现多余的灰块和反光。
+     */
     static LinearLayout card(Context c) {
         LinearLayout l = new LinearLayout(c);
         l.setOrientation(LinearLayout.VERTICAL);
@@ -93,6 +107,14 @@ final class UiKit {
 
     /**
      * 一行列表项：图标 + 主文案 + 辅助文案 + 右侧当前值 + 箭头。
+     *
+     * ★ 2026-12-29 按 Android 官方 Settings 规范优化：
+     *   1. 图标用「浅灰圆角底 + 中灰符号」——
+     *      白底页面上没有底色会让图标看起来是脏点；
+     *   2. 右侧当前值：选中态用浅灰底 + 纯黑字（比页面底略深，有层次）；
+     *      未选中（可点击进入）用极浅灰底 + 中灰字；
+     *   3. 箭头用浅灰，与主文案拉开层级，不抢视线；
+     *   4. 行内边距 14/13dp，保证 e-ink 上 42dp+ 的可点区域。
      *
      * @return 该行的容器
      */
@@ -164,12 +186,17 @@ final class UiKit {
     /**
      * 分段控件（壁纸种类用）。
      *
+     * ★ 2026-12-29 白底优化：
+     *   容器底改极浅灰（F0F0F0），选中项底改纯白 + 中灰描边，
+     *   形成「浮起」的经典分段控件观感 —— 白底页面上若容器也是白色，
+     *   分段控件会整个消失。
+     *
      * @return 容器；两个子 TextView 的索引分别是 0 / 1
      */
     static LinearLayout segmented(Context c, String[] labels, int selected) {
         LinearLayout seg = new LinearLayout(c);
         seg.setOrientation(LinearLayout.HORIZONTAL);
-        seg.setBackground(round(CARD, dp(c, 8)));
+        seg.setBackground(round(CHIP, dp(c, 10)));
         seg.setPadding(dp(c, 4), dp(c, 4), dp(c, 4), dp(c, 4));
 
         for (int i = 0; i < labels.length; i++) {
@@ -177,38 +204,81 @@ final class UiKit {
             t.setText(labels[i]);
             t.setTextSize(15);
             t.setGravity(Gravity.CENTER);
-            boolean on = (i == selected);
-            t.setTextColor(on ? INK_1 : INK_2);
-            t.setBackground(on ? round(CHIP, dp(c, 6)) : null);
             LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(
                     0, dp(c, 42), 1f);
             t.setLayoutParams(p);
             seg.addView(t);
         }
+        applySegmentState(c, segChildren(seg), selected);
         return seg;
     }
 
-    /** 主按钮：反白。墨水屏上大面积纯白仅用于这一处。 */
+    /** 取容器里的子 TextView（分段控件用）。 */
+    private static TextView[] segChildren(LinearLayout seg) {
+        int n = seg.getChildCount();
+        TextView[] out = new TextView[n];
+        for (int i = 0; i < n; i++) {
+            out[i] = (TextView) seg.getChildAt(i);
+        }
+        return out;
+    }
+
+    /**
+     * 应用分段控件的选中态。
+     *
+     * ★ 2026-12-29 白底优化后新增：
+     *   选中项 = 纯白底 + 浅灰描边（浮起观感），
+     *   未选中 = 透明（透出容器的极浅灰底）。
+     *   抽成方法是为了让 StatusActivity 的状态刷新
+     *   和首次构建用同一套规则，避免两处不一致。
+     */
+    static void applySegmentState(Context c, TextView[] segs, int selected) {
+        for (int i = 0; i < segs.length; i++) {
+            TextView t = segs[i];
+            if (t == null) continue;
+            boolean on = (i == selected);
+            t.setTextColor(on ? INK_1 : INK_2);
+            if (on) {
+                GradientDrawable gd = round(BG, dp(c, 7));
+                gd.setStroke(Math.max(1, dp(c, 0.5f)), 0xFFDCDCDC);
+                t.setBackground(gd);
+            } else {
+                t.setBackground(null);
+            }
+        }
+    }
+
+    /**
+     * 主按钮：反相（黑底白字）。
+     *
+     * ★ 全页唯一的反相元素 —— e-ink 上大面积纯黑会拖慢翻页刷新，
+     *   所以反相只给真正的主操作。
+     */
     static TextView primaryButton(Context c, String text) {
         TextView t = new TextView(c);
         t.setText(text);
         t.setTextSize(16);
-        t.setTextColor(0xFF000000);
-        t.setBackground(round(INK_1, dp(c, 8)));
+        t.setTextColor(INVERSE_INK);
+        t.setBackground(round(INVERSE_BG, dp(c, 8)));
         t.setGravity(Gravity.CENTER);
         t.setPadding(dp(c, 16), dp(c, 13), dp(c, 16), dp(c, 13));
         return t;
     }
 
-    /** 次按钮：描边。 */
+    /**
+     * 次按钮：浅灰底 + 深色字。
+     *
+     * ★ 2026-12-29 老大要求「按钮加背景色」——
+     *   原来这里是纯描边（透明底），在白底页面上几乎看不出是按钮。
+     *   改成浅灰实底，与主按钮形成明确的层级差异
+     *   （主=黑底白字 / 次=浅灰底黑字）。
+     */
     static TextView ghostButton(Context c, String text) {
         TextView t = new TextView(c);
         t.setText(text);
         t.setTextSize(16);
         t.setTextColor(INK_1);
-        GradientDrawable gd = round(0x00000000, dp(c, 8));
-        gd.setStroke(Math.max(1, dp(c, 0.5f)), 0xFF2B2B2B);
-        t.setBackground(gd);
+        t.setBackground(round(CHIP, dp(c, 8)));
         t.setGravity(Gravity.CENTER);
         t.setPadding(dp(c, 16), dp(c, 13), dp(c, 16), dp(c, 13));
         return t;

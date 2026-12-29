@@ -91,14 +91,26 @@ check("免重启模式按钮文案=立即更新",
 check("立即重启", "runRebootUpdate" in act)
 
 print()
-print("=== E. 暗色设计令牌 ===")
-for tok in ["BG", "CARD", "INK_1", "INK_2", "INK_3", "HAIRLINE", "SELECTED"]:
+print("=== E. 浅色设计令牌 ===")
+for tok in ["BG", "CARD", "CHIP", "INK_1", "INK_2", "INK_3", "HAIRLINE",
+            "SELECTED", "PREVIEW_BOX", "INVERSE_BG", "INVERSE_INK"]:
     check(f"令牌 {tok} 存在", f"int {tok}" in kit)
-check("背景为纯黑", "0xFF000000" in kit)
-check("选中值用浅灰非纯白", "0xFFE8E8E8" in kit)
+# ★ 2026-12-29 由暗底改白底：判据随之更新。
+#   背景纯白，主文案近黑，选中值浅灰（都比白底深，不是纯白）。
+check("背景为纯白", "0xFFFFFFFF" in kit)
+check("主文案为近黑", "0xFF1A1A1A" in kit)
+check("选中值用浅灰非纯白", "0xFFE0E0E0" in kit)
+check("次按钮有浅灰底色（老大要求按钮加背景色）",
+      "static TextView ghostButton" in kit
+      and re.search(r"ghostButton\(Context c, String text\).*?round\(CHIP", kit, re.S) is not None)
+check("主按钮为黑底白字", "round(INVERSE_BG" in kit and "INVERSE_INK" in kit)
+# 白底方案的全部灰阶常量（16 级墨水屏安全范围，无彩色）
+_WHITE_PALETTE = ("000000", "FFFFFF", "1A1A1A", "6B6B6B", "9E9E9E",
+                  "E4E4E4", "F0F0F0", "E0E0E0", "DCDCDC")
 check("无彩色（无 RGB 彩色常量）",
-      not re.search(r"0xFF(?!000000|FFFFFF|E8E8E8|141414|262626|9A9A9A|5E5E5E|1C1C1C|111111|2B2B2B)[0-9A-F]{2}(?![0-9A-F]{2}])",
-                    kit.replace("0x00000000", "").replace("0xFF2B2B2B", "")),
+      not re.search(r"0xFF(?!000000|FFFFFF|E8E8E8|141414|262626|9A9A9A|5E5E5E|1C1C1C|111111|2B2B2B"
+                    r"|1A1A1A|6B6B6B|9E9E9E|E4E4E4|F0F0F0|E0E0E0|DCDCDC)[0-9A-F]{2}(?![0-9A-F]{2}])",
+                    kit.replace("0x00000000", "")),
       "检测到彩色常量")
 
 print()
