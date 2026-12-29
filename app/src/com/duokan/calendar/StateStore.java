@@ -690,6 +690,42 @@ public class StateStore {
         sp.edit().putString(KEY_DISPLAY_MODE, mode).commit();
     }
 
+    /**
+     * 重置全部设置为出厂默认。
+     *
+     * ★ 2026-12-29 新增 —— 实机发现的问题：
+     *   rollback.sh state 分支用 `pm clear` 清状态，对本 App **无效**。
+     *   原因：App 跑在 android.uid.system，
+     *   pm clear 对 system uid 的应用只返回 "Success" 但什么都没清，
+     *   shell（uid 2000）也没权限直接删 shared_prefs。
+     *   结果是回退脚本「报告成功、实际没清」—— 最坏的一种失败。
+     *
+     *   修法：提供 App 侧的重置入口，由脚本通过广播调用。
+     *   App 自己有权限改自己的 shared_prefs。
+     *
+     * 重置内容（全部回到 v1.0.0 出厂值）：
+     *   - 壁纸种类 → 日历
+     *   - 显示模式 → 重启
+     *   - 照片索引 → 0
+     *   - 更新时刻 → 保持（这是用户设置，不该被回退掉）
+     *   - 更新记账 / 失败计数 / 熔断 → 清空
+     */
+    public static void resetAllSettings(Context ctx) {
+        SharedPreferences sp = ctx.getSharedPreferences(PREF, Context.MODE_PRIVATE);
+        sp.edit()
+                .putString(KEY_WALLPAPER_TYPE, WALLPAPER_CALENDAR)
+                .putString(KEY_DISPLAY_MODE, MODE_REBOOT)
+                .putInt(KEY_PHOTO_INDEX, 0)
+                .remove(KEY_LAST_UPDATE_DAY)
+                .remove(KEY_SCHEDULED_RUN_DAY)
+                .remove(KEY_STANDBY_DAY)
+                .remove(KEY_LAST_ATTEMPT_TS)
+                .remove(KEY_FAIL_COUNT)
+                .remove(KEY_FAIL_DAY)
+                .remove(KEY_FAIL_LAST_DAY)
+                .commit();
+    }
+
     // ---------------- 息屏壁纸种类开关（日历 / 照片）----------------
     //
     // ★ 2026-12-29 正式版 v1.0.0 新增。

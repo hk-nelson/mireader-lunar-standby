@@ -53,13 +53,41 @@ public class SetTimeReceiver extends BroadcastReceiver {
             boolean wantsForce = intent.getBooleanExtra(EXTRA_FORCE, false);
             boolean wantsSvc = intent.getBooleanExtra(EXTRA_START_SERVICE, false);
             boolean wantsReset = intent.getBooleanExtra(EXTRA_RESET, false);
+            // ★ 2026-12-29 新增：reset_all（重置全部设置为出厂默认）
+            boolean wantsResetAll = intent.getBooleanExtra("reset_all", false);
+
+            // ---------- 操作 1b：重置全部设置为出厂默认 ----------
+            //
+            // ★ 必须放在「查询当前设置」这个 return 之前 ——
+            //   否则带 reset_all 参数时会落进「无参数 → 查询 → return」，
+            //   重置分支永远执行不到（这是 2026-12-29 实机发现的 bug）。
+            //
+            // 用途：rollback.sh state 分支。
+            //   `pm clear` 对跑在 android.uid.system 的本 App 是假成功
+            //   （返回 Success 但状态没清），只能靠 App 自己清。
+            if (wantsResetAll) {
+                StateStore.resetAllSettings(appCtx);
+                Log.i(TAG, "reset_all done, mode=" + StateStore.displayMode(appCtx)
+                        + ", wallpaper=" + StateStore.wallpaperType(appCtx)
+                        + ", photo=" + StateStore.photoIndex(appCtx)
+                        + ", last=" + StateStore.lastUpdateDay(appCtx));
+                return;
+            }
 
             if (!hasTime && !hasDate && !wantsForce && !wantsSvc && !wantsReset) {
+                // ★ 2026-12-29：把模式与壁纸种类也输出出来。
+                //   rollback.sh check 需要读这些状态来判断设备实际处于哪条链，
+                //   但 shared_prefs 对 shell（uid 2000）不可读
+                //   —— App 跑在 android.uid.system，run-as 用不了。
+                //   走 App 自己的查询广播是唯一可靠途径。
                 Log.i(TAG, "current settings → update time "
                         + StateStore.updateHour(appCtx) + ":"
                         + StateStore.updateMinute(appCtx)
                         + ", last update=" + StateStore.lastUpdateDay(appCtx)
-                        + ", standby=" + StateStore.standbyContentDay(appCtx));
+                        + ", standby=" + StateStore.standbyContentDay(appCtx)
+                        + ", mode=" + StateStore.displayMode(appCtx)
+                        + ", wallpaper=" + StateStore.wallpaperType(appCtx)
+                        + ", photo=" + StateStore.photoIndex(appCtx));
                 return;
             }
 

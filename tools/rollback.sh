@@ -176,19 +176,50 @@ show_state() {
     return 1
   fi
   say "  设备: $serial"
-  say "  系统: $(adb_do "$serial" shell getprop ro.build.incremental 2>/dev/null | tr -d '\r')"
+  # ★ 2026-12-29 修正：原来用 ro.build.incremental（这台机器上取不到），
+  #   改用 ro.build.display.id（实测有值：OPM1.171019.026.20220615-182206）。
+  #   两个都试，取第一个非空的。
+  local sysid
+  sysid="$(adb_do "$serial" shell "getprop ro.build.display.id" 2>/dev/null | tr -d '\r\n')"
+  if [ -z "$sysid" ]; then
+    sysid="$(adb_do "$serial" shell "getprop ro.build.incremental" 2>/dev/null | tr -d '\r\n')"
+  fi
+  say "  系统: ${sysid:-未知}"
 
   local ver
   ver="$(adb_do "$serial" shell dumpsys package "$PKG" 2>/dev/null \
          | grep -m1 versionName | tr -d '\r')"
   say "  App : ${ver:-未安装}"
 
-  local wall
-  wall="$(adb_do "$serial" shell "run-as $PKG cat /data/data/$PKG/shared_prefs/calendar_state.xml 2>/dev/null | grep wallpaper_type" 2>/dev/null | tr -d '\r')"
-  if [ -z "$wall" ]; then
-    say "  壁纸: （读不到，默认=日历）"
+  # App 状态（模式 / 壁纸种类）
+  #
+  # ★ 2026-12-29 修正：原来用 run-as 读 shared_prefs，
+  #   但本 App 跑在 android.uid.system —— run-as 直接报
+  #   "package not an application"，永远读不到。
+  #   改走 App 自己的查询广播（SetTimeReceiver），
+  #   从 logcat 里取一行状态输出。
+  local wall mode=""
+  # ★ 先清 logcat 缓冲再发查询广播，
+  #   否则 grep -m1 会抓到上一轮的旧输出（实测踩过）。
+  adb_do "$serial" shell "logcat -c" >/dev/null 2>&1
+  adb_do "$serial" shell "am broadcast -a com.duokan.calendar.action.SET_TIME -n com.duokan.calendar/.SetTimeReceiver" >/dev/null 2>&1
+  sleep 2
+  wall="$(adb_do "$serial" shell "logcat -d -s SetTimeReceiver:I 2>/dev/null | grep -m1 'current settings'" 2>/dev/null | tr -d '\r')"
+  if [ -n "$wall" ]; then
+    mode="$(printf '%s' "$wall" | sed -n 's/.*mode=\([a-z]*\).*/\1/p')"
+    local wtype
+    wtype="$(printf '%s' "$wall" | sed -n 's/.*wallpaper=\([a-z]*\).*/\1/p')"
+    say "  模式: ${mode:-未知}（$([ "$mode" = noreboot ] && echo 免重启 || echo 重启)）"
+    if [ "$wtype" = photo ]; then
+      local pidx
+      pidx="$(printf '%s' "$wall" | sed -n 's/.*photo=\([0-9]*\).*/\1/p')"
+      say "  壁纸: 照片（第 ${pidx:-?} 张）"
+    else
+      say "  壁纸: 日历"
+    fi
   else
-    say "  壁纸: $wall"
+    say "  模式: （读不到）"
+    say "  壁纸: （读不到）"
   fi
 
   # services.vdex 补丁状态
@@ -262,8 +293,57 @@ do_apk() {
 do_state() {
   local serial
   serial="$(find_serial)" || die "没有可用设备"
-  say "==> 清空 App 状态（壁纸种类回到默认=日历）"
-  adb_do "$serial" shell "pm clear $PKG" || die "清理失败"
+  say "==> 清空 App 状态（壁纸种类→日历，模式→重启，记账清零）"
+
+  # ★ 2026-12-29 修正：原来用 `pm clear $PKG`，
+  #   对跑在 android.uid.system 的本 App 是**假成功** ——
+  #   pm clear 返回 "Success"，但 shared_prefs 一个字节都没清
+  #   （实测：清完再查，壁纸种类仍是「照片」、模式仍是原值）。
+  #   shell（uid 2000）也没权限直接删 /data/user/0/... 下的文件。
+  #   改走 App 自己的重置广播 —— App 有权限改自己的 shared_prefs。
+  #
+  # ★ 还有个坑：覆盖安装后 App 处于 stopped 状态，
+  #   AMS 不投递广播 → 必须先 am start 解锁，否则广播「发出去但没人收」。
+  adb_do "$serial" shell "am start -n com.duokan.calendar/.StatusActivity" >/dev/null 2>&1
+  sleep 2
+
+  # ★ 先清 logcat 缓冲 —— 否则 grep -m1 会抓到**上一轮**的旧输出，
+  #   导致误判（这次实测就踩到了）。
+  adb_do "$serial" shell "logcat -c" >/dev/null 2>&1
+
+  adb_do "$serial" shell "am broadcast -a com.duokan.calendar.action.SET_TIME -n com.duokan.calendar/.SetTimeReceiver --ez reset_all true" >/dev/null 2>&1
+  sleep 2
+
+  # ★ 关键：不能只信广播「发出去了」，必须回读实际状态确认真的清了。
+  #   判据要严格 —— 只看 mode=reboot 是假阳性（本来可能就是 reboot）。
+  #   必须同时满足：wallpaper=calendar 且 photo=0 且 last=(none)。
+  #   注意两种输出格式的差异：
+  #     reset_all done  → "..., last=(none)"
+  #     current settings → "..., last update=(none)"
+  #   所以 last 用正则兼容两种。
+  #   注意：变量名别用 after —— bash 里 after 有特殊语义，
+  #   在 set -u 下会报 "after: unbound variable"。
+  local st
+  st="$(adb_do "$serial" shell "logcat -d -s SetTimeReceiver:I 2>/dev/null | grep -m1 'reset_all done'" 2>/dev/null | tr -d '\r')"
+  if [ -z "$st" ]; then
+    # logcat 里没有 → 再发一次查询广播再读
+    adb_do "$serial" shell "am broadcast -a com.duokan.calendar.action.SET_TIME -n com.duokan.calendar/.SetTimeReceiver" >/dev/null 2>&1
+    sleep 2
+    st="$(adb_do "$serial" shell "logcat -d -s SetTimeReceiver:I 2>/dev/null | grep -m1 'current settings'" 2>/dev/null | tr -d '\r')"
+  fi
+
+  if echo "$st" | grep -q "wallpaper=calendar" \
+     && echo "$st" | grep -q "photo=0" \
+     && echo "$st" | grep -qE "last( update)?=\(none\)"; then
+    say "    ✅ 已清空并回读确认：$st"
+  elif echo "$st" | grep -q "reset_all done"; then
+    # reset_all 自己报告了，但字段没全对 → 也算失败
+    warn "    ⚠️  重置广播已执行，但状态回读不对：$st"
+    return 1
+  else
+    warn "    ❌ 清空未确认（读到：$st）—— 状态可能没清"
+    return 1
+  fi
   say "    完成。重新打开 App 会重新排每日闹钟。"
 }
 

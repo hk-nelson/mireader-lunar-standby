@@ -436,6 +436,36 @@ if os.path.exists(_ws):
     check('照片路径仍量化',
           'buildPhoto' in _ws_c and 'quantizeGray(scaled)' in _ws_c)
 
+# --- M1 状态重置与回退脚本的实机修复（2026-12-29 晚） ---
+_st = os.path.join(ROOT, 'app', 'src', 'com', 'duokan', 'calendar', 'SetTimeReceiver.java')
+if os.path.exists(_st):
+    _st_c = strip_comments(open(_st, encoding='utf-8').read())
+    check('App 提供 reset_all 重置入口', 'reset_all' in _st_c)
+    check('App 提供 resetAllSettings', 'resetAllSettings' in _st_c)
+    # ★ 关键：reset_all 分支必须排在「查询当前设置」的 return 之前，
+    #   否则带 reset_all 参数时会落进「无参数→查询→return」，永远执行不到。
+    _i_reset = _st_c.find('resetAllSettings(appCtx)')
+    _i_query = _st_c.find('current settings')
+    check('reset_all 分支在查询 return 之前',
+          _i_reset != -1 and _i_query != -1 and _i_reset < _i_query)
+    check('查询输出含 mode/wallpaper/photo',
+          'wallpaper=' in _st_c and 'photo=' in _st_c and 'mode=' in _st_c)
+
+_rb = os.path.join(ROOT, 'tools', 'rollback.sh')
+if os.path.exists(_rb):
+    _rb_c = open(_rb, encoding='utf-8').read()
+    # 只看非注释行 —— 注释里提到 pm clear 是为了记录「为什么不用它」
+    _rb_exec = '\n'.join(l for l in _rb_c.split('\n')
+                         if not l.strip().startswith('#'))
+    check('rollback.sh 不再用 pm clear（system uid 下是假成功）',
+          'pm clear' not in _rb_exec)
+    check('rollback.sh 用 reset_all 广播清状态',
+          'reset_all true' in _rb_exec)
+    check('rollback.sh 清状态后回读确认',
+          'wallpaper=calendar' in _rb_exec and 'photo=0' in _rb_exec)
+    check('rollback.sh 读状态用查询广播而非 run-as',
+          'run-as' not in _rb_exec)
+
 print()
 print('=' * 60)
 for d in PASS:
