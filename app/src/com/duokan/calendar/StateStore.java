@@ -79,7 +79,7 @@ public class StateStore {
      *   免重启模式**不再**用 App 自建悬浮层（原 StandbyCalendarService），
      *   那条路线已作废并删除。免重启模式现在对接**路线丙**：
      *   LSPosed hook 系统原生 LunarCalendarView，
-     *   接管系统自己那条显示链。详见 docs/ROUTE-DECISION-2026-12-29.md
+     *   接管系统自己那条显示链。
      */
     private static final String KEY_DISPLAY_MODE = "display_mode";
 

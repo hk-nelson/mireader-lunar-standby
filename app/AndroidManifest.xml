@@ -24,7 +24,6 @@
               （StandbyCalendarService / BootActivator / NorebootReceiver）。
               免重启模式改走路线丙（LSPosed hook 系统原生 LunarCalendarView），
               不再需要常驻 Service，也不需要 SYSTEM_ALERT_WINDOW / FOREGROUND_SERVICE。
-              详见 docs/ROUTE-DECISION-2026-12-29.md
         -->
 
         <!--

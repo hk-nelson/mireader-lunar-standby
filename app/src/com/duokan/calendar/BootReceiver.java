@@ -27,7 +27,6 @@ import android.util.Log;
  *
  * ★ 2026-12-29 路线决策：删除免重启悬浮层路线（StandbyCalendarService
  *   / BootActivator），免重启模式改走路线丙。
- *   详见 docs/ROUTE-DECISION-2026-12-29.md
  */
 public class BootReceiver extends BroadcastReceiver {
 

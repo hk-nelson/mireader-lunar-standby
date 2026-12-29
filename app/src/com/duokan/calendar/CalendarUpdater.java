@@ -25,7 +25,6 @@ import java.util.Calendar;
  * ★ 2026-12-29 路线决策：本类现在只服务【重启模式】。
  *   免重启模式改走路线丙（LSPosed hook 系统原生 LunarCalendarView），
  *   由 RouteCUpdater 负责，入口在 UpdateReceiver / StatusActivity。
- *   详见 docs/ROUTE-DECISION-2026-12-29.md
  */
 public class CalendarUpdater {
 

@@ -49,8 +49,8 @@ import java.io.OutputStream;
  *   但息屏时系统显示的仍是原厂壁纸 —— 不会崩，只是没效果。
  *   这与「已装模块」的差别对用户是可见的，所以 UI 上会提示。
  *
- * 详见 docs/route-c/ROUTE-C-LSPOSED-HOOK.md
- * 路线决策见 docs/ROUTE-DECISION-2026-12-29.md
+ * 路线说明：LSPosed hook 系统原生 LunarCalendarView，
+ * 由系统自己那条显示链接管，不自建 Surface。
  */
 public class RouteCUpdater {
 

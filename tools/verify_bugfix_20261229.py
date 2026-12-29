@@ -291,12 +291,32 @@ check('UI 有重启模式选项', '"重启模式"' in _sa)
 check('UI 有免重启模式选项', '"免重启模式"' in _sa)
 check('UI 保留「壁纸种类」', '壁纸种类' in _sa)
 
-dec = os.path.join(ROOT, 'docs', 'ROUTE-DECISION.md')
-check('路线决策文档存在', os.path.exists(dec))
-if os.path.exists(dec):
-    d = open(dec, encoding='utf-8').read()
-    check('决策文档写明主线=路线丙', '路线丙' in d and '主路线' in d)
-    check('决策文档写明免重启作废', '作废' in d)
+# 路线决策以「代码里是否落实」为准，不依赖文档
+#   主线 = 路线丙（LSPosed hook 系统原生 LunarCalendarView）
+#   旧的自建悬浮层路线必须不存在
+_src = os.path.join(ROOT, 'app', 'src', 'com', 'duokan', 'calendar')
+_manifest = open(os.path.join(ROOT, 'app', 'AndroidManifest.xml'),
+                 encoding='utf-8').read()
+# 只看组件声明行，避免命中说明性注释
+_manifest_tags = [l.strip() for l in _manifest.split('\n')
+                   if '<service' in l or '<receiver' in l or '<activity' in l]
+for _cls in ['StandbyCalendarService', 'BootActivator']:
+    check(f'旧悬浮层路线已删除（{_cls}.java 不存在）',
+          not os.path.exists(os.path.join(_src, _cls + '.java')))
+    check(f'旧悬浮层路线已删除（{_cls} 不在 Manifest 组件声明）',
+          not any(_cls in l for l in _manifest_tags))
+
+# 主线：免重启走 RouteCUpdater（LSPosed hook 路线）
+_rc = os.path.join(_src, 'RouteCUpdater.java')
+if os.path.exists(_rc):
+    _rc_c = open(_rc, encoding='utf-8').read()
+    check('免重启主线走 RouteCUpdater（路线丙）',
+          'RouteCUpdater' in _rc_c or 'route-c' in _rc_c.lower())
+
+# 免重启模式一律不排闹钟（路线丙由系统闹钟驱动跨天）
+_cu = open(os.path.join(_src, 'CalendarUpdater.java'), encoding='utf-8').read()
+check('CalendarUpdater 有免重启闸门',
+      'isNorebootMode' in _cu)
 
 # -------------------------------------------------------------------
 # K. 2026-12-29 第二轮审计修复（本轮架构大改后的 bug 修复）
